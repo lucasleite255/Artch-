@@ -16,7 +16,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { HeroSlide } from '../types/catalog';
+import { HeroSlide, HeroSlideFocalPoint, HeroSlideImageFit } from '../types/catalog';
 import { buildWhatsAppUrl } from '../data/catalog';
 import { useCatalog } from '../context/CatalogContext';
 import {
@@ -52,6 +52,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
 
   const editorRef = useRef<HTMLDivElement>(null);
   const photoFileInputRef = useRef<HTMLInputElement>(null);
+  const mobilePhotoFileInputRef = useRef<HTMLInputElement>(null);
   const videoFileInputRef = useRef<HTMLInputElement>(null);
 
   const [editorOpen, setEditorOpen] = useState(false);
@@ -65,6 +66,11 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
   const [imageUrl, setImageUrl] = useState<string>(PRESET_CAMPAIGN_IMAGES[0].url);
   const [photoUrlInput, setPhotoUrlInput] = useState<string>(PRESET_CAMPAIGN_IMAGES[0].url);
   const [photoError, setPhotoError] = useState<string | null>(null);
+  const [mobileImageUrl, setMobileImageUrl] = useState('');
+  const [mobilePhotoUrlInput, setMobilePhotoUrlInput] = useState('');
+  const [mobilePhotoError, setMobilePhotoError] = useState<string | null>(null);
+  const [focalPoint, setFocalPoint] = useState<HeroSlideFocalPoint>('center');
+  const [imageFit, setImageFit] = useState<HeroSlideImageFit>('cover');
   const [videoUrl, setVideoUrl] = useState('');
   const [videoUrlInput, setVideoUrlInput] = useState('');
   const [videoError, setVideoError] = useState<string | null>(null);
@@ -73,6 +79,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
   const [pickerOpen, setPickerOpen] = useState(false);
 
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [uploadingMobilePhoto, setUploadingMobilePhoto] = useState(false);
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [saving, setSaving] = useState(false);
   const [busySlideId, setBusySlideId] = useState<string | null>(null);
@@ -94,14 +101,22 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
     return baseLinks;
   }, [categories]);
 
-  const previewSlide = useMemo<Pick<HeroSlide, 'title' | 'mediaType' | 'imageUrl' | 'videoUrl'>>(
+  const previewSlide = useMemo<
+    Pick<
+      HeroSlide,
+      'title' | 'mediaType' | 'imageUrl' | 'mobileImageUrl' | 'focalPoint' | 'imageFit' | 'videoUrl'
+    >
+  >(
     () => ({
       title: title.trim() || 'Título do slide',
       mediaType: mediaType === 'video' && videoUrl.trim() ? 'video' : 'image',
       imageUrl: imageUrl.trim() || PRESET_CAMPAIGN_IMAGES[0].url,
+      mobileImageUrl: mobileImageUrl.trim() || undefined,
+      focalPoint,
+      imageFit,
       videoUrl: videoUrl.trim(),
     }),
-    [title, mediaType, imageUrl, videoUrl]
+    [title, mediaType, imageUrl, mobileImageUrl, focalPoint, imageFit, videoUrl]
   );
 
   const openCreateSlide = () => {
@@ -116,6 +131,11 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
     setImageUrl(PRESET_CAMPAIGN_IMAGES[0].url);
     setPhotoUrlInput(PRESET_CAMPAIGN_IMAGES[0].url);
     setPhotoError(null);
+    setMobileImageUrl('');
+    setMobilePhotoUrlInput('');
+    setMobilePhotoError(null);
+    setFocalPoint('center');
+    setImageFit('cover');
     setVideoUrl('');
     setVideoUrlInput('');
     setVideoError(null);
@@ -139,6 +159,11 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
     setImageUrl(slide.imageUrl || '');
     setPhotoUrlInput(slide.imageUrl || '');
     setPhotoError(null);
+    setMobileImageUrl(slide.mobileImageUrl || '');
+    setMobilePhotoUrlInput(slide.mobileImageUrl || '');
+    setMobilePhotoError(null);
+    setFocalPoint(slide.focalPoint || 'center');
+    setImageFit(slide.imageFit || 'cover');
     setVideoUrl(slide.videoUrl || '');
     setVideoUrlInput(slide.videoUrl || '');
     setVideoError(null);
@@ -156,6 +181,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
     setEditingSlide(null);
     setPickerOpen(false);
     setPhotoError(null);
+    setMobilePhotoError(null);
     setVideoError(null);
   };
 
@@ -200,6 +226,49 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
     }
     setImageUrl(trimmed);
     setMediaType('image');
+  };
+
+  const handleUploadMobilePhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setMobilePhotoError('Selecione uma imagem JPG, PNG, WebP ou AVIF.');
+      return;
+    }
+
+    setUploadingMobilePhoto(true);
+    setMobilePhotoError(null);
+    onFeedback(null);
+    try {
+      const uploaded = await uploadMediaFile(file, file.name);
+      setMobileImageUrl(uploaded.url);
+      setMobilePhotoUrlInput(uploaded.url);
+      onFeedback({
+        type: 'success',
+        text: 'Foto exclusiva para celular enviada. Clique em “Salvar slide” para aplicar.',
+      });
+    } catch (err) {
+      setMobilePhotoError(
+        err instanceof Error ? err.message : 'Não foi possível enviar a foto para celular.'
+      );
+    } finally {
+      setUploadingMobilePhoto(false);
+    }
+  };
+
+  const handleApplyMobilePhotoUrl = () => {
+    const trimmed = mobilePhotoUrlInput.trim();
+    setMobilePhotoError(null);
+    if (!trimmed) {
+      setMobileImageUrl('');
+      return;
+    }
+    if (!isValidMediaUrl(trimmed)) {
+      setMobilePhotoError('A foto para celular deve começar com https://, /uploads/ ou /assets/.');
+      return;
+    }
+    setMobileImageUrl(trimmed);
   };
 
   const handleUploadVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -266,6 +335,9 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
 
     const effectivePhoto =
       imageUrl.trim() || (isValidMediaUrl(photoUrlInput.trim()) ? photoUrlInput.trim() : '');
+    const effectiveMobilePhoto =
+      mobileImageUrl.trim() ||
+      (isValidMediaUrl(mobilePhotoUrlInput.trim()) ? mobilePhotoUrlInput.trim() : '');
     const effectiveVideo =
       videoUrl.trim() || (isValidMediaUrl(videoUrlInput.trim()) ? videoUrlInput.trim() : '');
 
@@ -287,6 +359,9 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
         ctaPath,
         mediaType,
         imageUrl: effectivePhoto,
+        mobileImageUrl: effectiveMobilePhoto,
+        focalPoint,
+        imageFit,
         videoUrl: effectiveVideo,
         visible,
         sortOrder,
@@ -329,6 +404,9 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
         ctaPath: slide.ctaPath || '/catalogo/',
         mediaType: slide.mediaType === 'video' && slide.videoUrl ? 'video' : 'image',
         imageUrl: slide.imageUrl || '',
+        mobileImageUrl: slide.mobileImageUrl || '',
+        focalPoint: slide.focalPoint || 'center',
+        imageFit: slide.imageFit || 'cover',
         videoUrl: slide.videoUrl || '',
         visible: nextVisible,
         sortOrder: slide.sortOrder ?? 1,
@@ -645,10 +723,13 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <span className="block text-xs font-medium text-[#152F40]">
-                        {mediaType === 'video' ? 'Foto de capa do vídeo (opcional)' : 'Foto do slide *'}
+                        {mediaType === 'video'
+                          ? 'Foto de capa do vídeo (opcional)'
+                          : 'Foto do slide (Computador / geral) *'}
                       </span>
                       <span className="text-[11px] text-[#566773]">
-                        Envie uma foto do dispositivo, cole a URL ou escolha do acervo.
+                        Recomendado: 1920 × 640 px (proporção 3:1). Envie do dispositivo, cole a URL
+                        ou escolha do acervo.
                       </span>
                     </div>
 
@@ -723,6 +804,174 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                     />
                   )}
                 </div>
+
+                {/* Framing & Aspect Ratio Controls */}
+                <div className="border-t border-[#DCE2E5] pt-4 space-y-4">
+                  <div>
+                    <span className="block text-xs font-medium text-[#152F40]">
+                      Enquadramento e ajuste da imagem
+                    </span>
+                    <span className="text-[11px] text-[#566773]">
+                      Evite cortes em rostos, textos ou banners promocionais em qualquer tamanho de tela.
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setImageFit('cover')}
+                      className={`text-left p-3 border transition-colors ${
+                        imageFit === 'cover'
+                          ? 'border-[#152F40] bg-[#152F40] text-white'
+                          : 'border-[#DCE2E5] bg-[#F5F6F5]/60 text-[#152F40] hover:border-[#152F40]'
+                      }`}
+                    >
+                      <span className="block text-xs font-medium">Preencher tela (padrão)</span>
+                      <span
+                        className={`block text-[11px] mt-0.5 ${
+                          imageFit === 'cover' ? 'text-[#D0E5F2]' : 'text-[#566773]'
+                        }`}
+                      >
+                        Ideal para fotos editoriais de ponta a ponta.
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setImageFit('contain')}
+                      className={`text-left p-3 border transition-colors ${
+                        imageFit === 'contain'
+                          ? 'border-[#152F40] bg-[#152F40] text-white'
+                          : 'border-[#DCE2E5] bg-[#F5F6F5]/60 text-[#152F40] hover:border-[#152F40]'
+                      }`}
+                    >
+                      <span className="block text-xs font-medium">
+                        Mostrar arte inteira (sem corte)
+                      </span>
+                      <span
+                        className={`block text-[11px] mt-0.5 ${
+                          imageFit === 'contain' ? 'text-[#D0E5F2]' : 'text-[#566773]'
+                        }`}
+                      >
+                        Ideal para banners com texto ou ícones — nunca corta bordas.
+                      </span>
+                    </button>
+                  </div>
+
+                  <div>
+                    <span className="block text-[11px] font-medium text-[#152F40] mb-2">
+                      Ponto de foco (o que preservar visível)
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {(
+                        [
+                          { id: 'top', label: 'Topo (protege rostos)' },
+                          { id: 'center', label: 'Centro' },
+                          { id: 'bottom', label: 'Base' },
+                          { id: 'left', label: 'Esquerda' },
+                          { id: 'right', label: 'Direita' },
+                        ] as const
+                      ).map((opt) => {
+                        const active = focalPoint === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setFocalPoint(opt.id)}
+                            className={`px-3 py-1.5 text-[11px] border transition-colors ${
+                              active
+                                ? 'bg-[#152F40] text-white border-[#152F40]'
+                                : 'bg-white text-[#152F40] border-[#DCE2E5] hover:border-[#152F40]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Optional Dedicated Mobile Photo */}
+                {mediaType === 'image' && (
+                  <div className="border-t border-[#DCE2E5] pt-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="block text-xs font-medium text-[#152F40]">
+                          Foto exclusiva para celular (opcional)
+                        </span>
+                        <span className="text-[11px] text-[#566773]">
+                          Recomendado: 1200 × 900 px (proporção 4:3). Se deixar vazio, usa a foto
+                          principal acima.
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          ref={mobilePhotoFileInputRef}
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/avif"
+                          onChange={(e) => void handleUploadMobilePhoto(e)}
+                          className="sr-only"
+                        />
+                        <button
+                          type="button"
+                          disabled={uploadingMobilePhoto}
+                          onClick={() => mobilePhotoFileInputRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-[#152F40] text-[#152F40] text-[11px] font-medium hover:bg-[#152F40] hover:text-white disabled:opacity-50 transition-colors"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>
+                            {uploadingMobilePhoto ? 'Enviando foto…' : 'Enviar foto mobile'}
+                          </span>
+                        </button>
+                        {mobileImageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMobileImageUrl('');
+                              setMobilePhotoUrlInput('');
+                              setMobilePhotoError(null);
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-2 border border-[#DCE2E5] text-[11px] text-[#566773] hover:text-[#152F40] hover:border-[#152F40] transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Remover</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={mobilePhotoUrlInput}
+                        onChange={(e) => {
+                          setMobilePhotoUrlInput(e.target.value);
+                          setMobilePhotoError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleApplyMobilePhotoUrl();
+                          }
+                        }}
+                        placeholder="Opcional: https://..., /uploads/... ou /assets/..."
+                        className="flex-1 border border-[#DCE2E5] bg-[#F5F6F5]/40 px-3 py-2 text-xs text-[#152F40] focus:outline-none focus:border-[#152F40]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleApplyMobilePhotoUrl}
+                        className="inline-flex items-center justify-center px-4 py-2 border border-[#152F40] text-[#152F40] text-xs font-medium hover:bg-[#152F40] hover:text-white transition-colors shrink-0"
+                      >
+                        Aplicar mobile
+                      </button>
+                    </div>
+                    {mobilePhotoError && (
+                      <p className="text-[11px] text-[#152F40] underline">{mobilePhotoError}</p>
+                    )}
+                  </div>
+                )}
 
                 {/* Video Upload / URL */}
                 <div className="border-t border-[#DCE2E5] pt-4 space-y-3">
@@ -840,7 +1089,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <button
                   type="submit"
-                  disabled={saving || uploadingPhoto || uploadingVideo}
+                  disabled={saving || uploadingPhoto || uploadingMobilePhoto || uploadingVideo}
                   className="inline-flex items-center gap-2 px-6 py-3 min-h-[44px] bg-[#152F40] text-white text-xs font-medium hover:bg-[#2E5267] disabled:opacity-60 transition-colors"
                 >
                   <Check className="w-4 h-4" />
@@ -856,22 +1105,79 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
               </div>
             </div>
 
-            {/* Live Mobile + Desktop Preview */}
+            {/* Live Desktop + Mobile Previews */}
             <div className="bg-white border border-[#DCE2E5] p-5 md:sticky md:top-6 space-y-5">
+              {/* Desktop Preview */}
               <div>
-                <span className="block text-[11px] uppercase tracking-[0.08em] text-[#566773] mb-3">
-                  Pré-visualização no celular (Mobile)
-                </span>
-                <div className="border border-[#DCE2E5] overflow-hidden bg-[#152F40] max-w-[320px] mx-auto">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <span className="text-[11px] uppercase tracking-[0.08em] text-[#566773]">
+                    Pré-visualização Computador (Desktop)
+                  </span>
+                  <span className="text-[10px] text-[#566773]">
+                    {imageFit === 'contain'
+                      ? 'Arte inteira'
+                      : `Foco: ${
+                          {
+                            top: 'Topo',
+                            center: 'Centro',
+                            bottom: 'Base',
+                            left: 'Esquerda',
+                            right: 'Direita',
+                          }[focalPoint]
+                        }`}
+                  </span>
+                </div>
+                <div className="relative w-full aspect-[16/6] border border-[#DCE2E5] overflow-hidden bg-[#152F40]">
+                  <HeroSlideMedia slide={previewSlide} isActive viewport="desktop" />
+                  <div
+                    className="absolute inset-0 pointer-events-none"
+                    style={{
+                      background:
+                        imageFit === 'contain'
+                          ? 'linear-gradient(90deg, rgba(10, 28, 39, 0.72) 0%, rgba(10, 28, 39, 0.30) 40%, rgba(10, 28, 39, 0) 72%)'
+                          : 'linear-gradient(90deg, rgba(10, 28, 39, 0.85) 0%, rgba(10, 28, 39, 0.45) 52%, rgba(10, 28, 39, 0.1) 100%)',
+                    }}
+                    aria-hidden="true"
+                  />
+                  <div className="relative z-10 h-full flex items-center px-5">
+                    <div className="text-white max-w-[55%]">
+                      <p className="font-serif-display text-[18px] leading-[1.1] line-clamp-2">
+                        {title.trim() || 'Título do slide'}
+                      </p>
+                      {description.trim() && (
+                        <p className="text-[10px] text-[#E6EFF4] mt-1 line-clamp-1">
+                          {description.trim()}
+                        </p>
+                      )}
+                      <span className="mt-2 inline-flex items-center gap-2 px-2.5 py-1 bg-white text-[#152F40] text-[10px] font-medium">
+                        <span>{ctaLabel.trim() || 'Explorar'}</span>
+                        <ArrowUpRight className="w-3 h-3" />
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Mobile Preview */}
+              <div className="border-t border-[#DCE2E5] pt-4">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <span className="text-[11px] uppercase tracking-[0.08em] text-[#566773]">
+                    Pré-visualização Celular (Mobile)
+                  </span>
+                  <span className="text-[10px] text-[#566773]">
+                    {mobileImageUrl ? 'Foto mobile exclusiva' : 'Mesma foto do desktop'}
+                  </span>
+                </div>
+                <div className="border border-[#DCE2E5] overflow-hidden bg-[#152F40] max-w-[280px] mx-auto">
                   <div className="relative w-full aspect-[4/3] bg-[#152F40] overflow-hidden">
-                    <HeroSlideMedia slide={previewSlide} isActive />
+                    <HeroSlideMedia slide={previewSlide} isActive viewport="mobile" />
                   </div>
                   <div className="p-4 text-white bg-[#152F40]">
-                    <p className="font-serif-display text-[22px] leading-tight">
+                    <p className="font-serif-display text-[20px] leading-tight">
                       {title.trim() || 'Título do slide'}
                     </p>
                     {description.trim() && (
-                      <p className="text-[11px] text-[#E6EFF4] mt-2 leading-relaxed line-clamp-2">
+                      <p className="text-[11px] text-[#E6EFF4] mt-1.5 leading-relaxed line-clamp-2">
                         {description.trim()}
                       </p>
                     )}
@@ -887,6 +1193,10 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                 <p>
                   <strong className="font-medium text-[#152F40]">Mídia:</strong>{' '}
                   {previewSlide.mediaType === 'video' ? 'Vídeo em loop sem som' : 'Foto'}
+                </p>
+                <p>
+                  <strong className="font-medium text-[#152F40]">Ajuste:</strong>{' '}
+                  {imageFit === 'contain' ? 'Mostrar arte inteira (sem corte)' : 'Preencher tela'}
                 </p>
                 <p className="truncate">
                   <strong className="font-medium text-[#152F40]">Link do botão:</strong>{' '}

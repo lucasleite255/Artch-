@@ -71,17 +71,34 @@ export const CampaignHeroBackdrop: React.FC<{ variant: CampaignSlideVariant }> =
   );
 };
 
+const FOCAL_POINT_CLASS: Record<NonNullable<HeroSlide['focalPoint']>, string> = {
+  top: 'object-[center_18%]',
+  center: 'object-center',
+  bottom: 'object-[center_82%]',
+  left: 'object-[20%_center]',
+  right: 'object-[80%_center]',
+};
+
 export const HeroSlideMedia: React.FC<{
-  slide: Pick<HeroSlide, 'title' | 'mediaType' | 'imageUrl' | 'videoUrl'>;
+  slide: Pick<
+    HeroSlide,
+    'title' | 'mediaType' | 'imageUrl' | 'mobileImageUrl' | 'focalPoint' | 'imageFit' | 'videoUrl'
+  >;
   isActive?: boolean;
-}> = ({ slide, isActive = true }) => {
+  viewport?: 'auto' | 'desktop' | 'mobile';
+}> = ({ slide, isActive = true, viewport = 'auto' }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [failedImage, setFailedImage] = useState(false);
   const [failedVideo, setFailedVideo] = useState(false);
 
+  const mobileSrc = slide.mobileImageUrl?.trim() || '';
+  const desktopSrc = slide.imageUrl?.trim() || '';
+  const resolvedPrimarySrc =
+    viewport === 'mobile' && mobileSrc ? mobileSrc : desktopSrc || mobileSrc;
+
   useEffect(() => {
     setFailedImage(false);
-  }, [slide.imageUrl]);
+  }, [desktopSrc, mobileSrc, viewport]);
 
   useEffect(() => {
     setFailedVideo(false);
@@ -100,12 +117,15 @@ export const HeroSlideMedia: React.FC<{
     }
   }, [isActive, slide.mediaType, slide.videoUrl]);
 
+  const focalClass = slide.focalPoint ? FOCAL_POINT_CLASS[slide.focalPoint] : null;
+  const fitMode = slide.imageFit === 'contain' ? 'contain' : 'cover';
+
   if (slide.mediaType === 'video' && slide.videoUrl && !failedVideo) {
     return (
       <video
         ref={videoRef}
         src={slide.videoUrl}
-        poster={slide.imageUrl || undefined}
+        poster={resolvedPrimarySrc || undefined}
         muted
         loop
         playsInline
@@ -117,21 +137,23 @@ export const HeroSlideMedia: React.FC<{
           }
         }}
         onError={() => setFailedVideo(true)}
-        className="absolute inset-0 w-full h-full object-cover object-center"
+        className={`absolute inset-0 w-full h-full ${
+          fitMode === 'contain' ? 'object-contain bg-[#152F40]' : 'object-cover'
+        } ${focalClass || 'object-center'}`}
       />
     );
   }
 
-  if (failedImage || !slide.imageUrl) {
+  if (failedImage || !resolvedPrimarySrc) {
     return <div className="absolute inset-0 bg-[#152F40]" aria-hidden="true" />;
   }
 
-  const preset = ASSET_BY_URL.get(slide.imageUrl);
-  if (preset?.isStore) {
+  const preset = ASSET_BY_URL.get(resolvedPrimarySrc);
+  if (preset?.isStore && !slide.focalPoint && slide.imageFit !== 'contain') {
     return (
       <div className="absolute inset-0 bg-[#152F40] overflow-hidden" aria-hidden="true">
         <img
-          src={slide.imageUrl}
+          src={resolvedPrimarySrc}
           alt={slide.title || preset.alt}
           width={939}
           height={1675}
@@ -142,16 +164,51 @@ export const HeroSlideMedia: React.FC<{
     );
   }
 
-  return (
-    <img
-      src={slide.imageUrl}
-      alt={slide.title || preset?.alt || 'Banner Artchê'}
-      width={2172}
-      height={724}
-      onError={() => setFailedImage(true)}
-      className={`absolute inset-0 w-full h-full ${preset?.positionClass || 'object-cover object-center'}`}
-    />
-  );
+  const positionClass =
+    focalClass ||
+    (preset?.positionClass
+      ? preset.positionClass.replace(/\bobject-cover\b/g, '').trim()
+      : 'object-center');
+
+  const renderResponsiveImg = (extraClassName: string, decorative = false) => {
+    const imgEl = (
+      <img
+        src={resolvedPrimarySrc}
+        alt={decorative ? '' : slide.title || preset?.alt || 'Banner Artchê'}
+        aria-hidden={decorative ? true : undefined}
+        width={2172}
+        height={724}
+        onError={decorative ? undefined : () => setFailedImage(true)}
+        className={extraClassName}
+      />
+    );
+
+    if (viewport === 'auto' && mobileSrc && desktopSrc && mobileSrc !== desktopSrc) {
+      return (
+        <picture>
+          <source media="(max-width: 767px)" srcSet={mobileSrc} />
+          {imgEl}
+        </picture>
+      );
+    }
+    return imgEl;
+  };
+
+  if (fitMode === 'contain') {
+    return (
+      <div className="absolute inset-0 bg-[#152F40] overflow-hidden">
+        {renderResponsiveImg(
+          'absolute inset-0 w-full h-full object-cover object-center opacity-35 blur-2xl scale-110 pointer-events-none',
+          true
+        )}
+        {renderResponsiveImg(
+          `relative z-[1] w-full h-full object-contain ${positionClass}`
+        )}
+      </div>
+    );
+  }
+
+  return renderResponsiveImg(`absolute inset-0 w-full h-full object-cover ${positionClass}`);
 };
 
 export const StorefrontGraphic: React.FC<{ className?: string }> = ({ className = '' }) => (

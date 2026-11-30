@@ -7,11 +7,13 @@ import {
   Film,
   ImagePlus,
   LayoutGrid,
+  Loader2,
   LogOut,
   Pencil,
   Plus,
   RotateCcw,
   Search,
+  Sparkles,
   Star,
   Trash2,
   Upload,
@@ -34,7 +36,11 @@ import {
   isValidMediaUrl,
   validateProductDraft,
 } from '../lib/productValidation';
-import { captureVideoPosterBlob, uploadMediaFile } from '../lib/mediaUpload';
+import {
+  captureVideoPosterBlob,
+  generateProductTitleFromImage,
+  uploadMediaFile,
+} from '../lib/mediaUpload';
 import { GarmentVisual } from './GarmentVisual';
 import { AdminCategoriesManager } from './AdminCategoriesManager';
 import { AdminFeaturedHighlightsManager } from './AdminFeaturedHighlightsManager';
@@ -117,6 +123,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 
   const [uploadingPhotos, setUploadingPhotos] = useState(false);
   const [uploadingVideo, setUploadingVideo] = useState(false);
+  const [generatingTitle, setGeneratingTitle] = useState(false);
+  const [titleGenError, setTitleGenError] = useState<string | null>(null);
+  const [titleSuggestions, setTitleSuggestions] = useState<string[]>([]);
 
   const [variantsText, setVariantsText] = useState('Consulte tamanhos, cores e disponibilidade');
 
@@ -272,6 +281,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     setCoverType('image');
     setFeaturedOnHome(true);
     setVariantsText('Consulte tamanhos, cores e disponibilidade');
+    setTitleGenError(null);
+    setTitleSuggestions([]);
   };
 
   const openCreateForm = () => {
@@ -332,6 +343,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     setGalleryImages(orderedImgs);
     setPhotoUrlInput('');
     setPhotoInputError(null);
+    setTitleGenError(null);
+    setTitleSuggestions([]);
     setAssetPickerOpen(false);
 
     const existingVideo = product.videoUrl || '';
@@ -587,6 +600,36 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const handleRemovePhoto = (index: number) => {
     setPhotoInputError(null);
     setGalleryImages((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleGenerateTitleFromImage = async () => {
+    setTitleGenError(null);
+    const coverImage = galleryImages[0]?.trim() || '';
+    if (!coverImage) {
+      setTitleGenError(
+        'Adicione pelo menos uma foto da peça abaixo primeiro para gerar o título pela imagem.'
+      );
+      return;
+    }
+
+    setGeneratingTitle(true);
+    try {
+      const result = await generateProductTitleFromImage({
+        imageUrl: coverImage,
+        brand: effectiveBrand,
+        categories: selectedCategories,
+      });
+      setName(result.title.slice(0, PRODUCT_LIMITS.nameMax));
+      setTitleSuggestions(result.suggestions);
+    } catch (err) {
+      setTitleGenError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível gerar o título pela imagem agora.'
+      );
+    } finally {
+      setGeneratingTitle(false);
+    }
   };
 
   const handleLogout = async () => {
@@ -1184,13 +1227,35 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               <div className="space-y-6">
                 {/* Title */}
                 <div>
-                  <div className="flex items-center justify-between mb-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                     <label htmlFor="prod-name" className="text-xs font-medium text-[#152F40]">
                       Título da peça *
                     </label>
-                    <span className="text-[11px] text-[#566773] tabular-nums">
-                      {name.length}/{PRODUCT_LIMITS.nameMax}
-                    </span>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={generatingTitle || uploadingPhotos}
+                        onClick={() => void handleGenerateTitleFromImage()}
+                        title={
+                          galleryImages.length > 0
+                            ? 'Analisar a foto principal e sugerir o título da peça'
+                            : 'Adicione uma foto da peça abaixo para gerar o título'
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 border border-[#152F40] bg-white text-[11px] font-medium text-[#152F40] hover:bg-[#152F40] hover:text-white disabled:opacity-50 transition-colors"
+                      >
+                        {generatingTitle ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {generatingTitle ? 'Gerando título…' : 'Gerar título pela imagem'}
+                        </span>
+                      </button>
+                      <span className="text-[11px] text-[#566773] tabular-nums">
+                        {name.length}/{PRODUCT_LIMITS.nameMax}
+                      </span>
+                    </div>
                   </div>
                   <input
                     id="prod-name"
@@ -1198,10 +1263,51 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     required
                     maxLength={PRODUCT_LIMITS.nameMax}
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(e) => {
+                      setName(e.target.value);
+                      if (titleGenError) setTitleGenError(null);
+                    }}
                     placeholder="Ex.: Casaco acolchoado impermeável azul-marinho"
                     className="w-full border border-[#DCE2E5] bg-white px-3.5 py-2.5 text-[13px] text-[#152F40] focus:outline-none focus:border-[#152F40]"
                   />
+                  {titleGenError && (
+                    <p role="alert" className="mt-1.5 text-[11px] text-[#8B2635]">
+                      {titleGenError}
+                    </p>
+                  )}
+                  {titleSuggestions.length > 0 && (
+                    <div className="mt-2.5 border border-[#DCE2E5] bg-[#F5F6F5]/80 p-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-[#566773]">
+                          Outras opções geradas pela imagem (clique para usar):
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setTitleSuggestions([])}
+                          aria-label="Fechar sugestões de título"
+                          className="text-[11px] text-[#566773] hover:text-[#152F40]"
+                        >
+                          Fechar
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {titleSuggestions.map((option) => (
+                          <button
+                            key={option}
+                            type="button"
+                            onClick={() => setName(option.slice(0, PRODUCT_LIMITS.nameMax))}
+                            className={`px-2.5 py-1 text-[11px] border text-left transition-colors ${
+                              name.trim().toLowerCase() === option.trim().toLowerCase()
+                                ? 'bg-[#152F40] text-white border-[#152F40]'
+                                : 'bg-white text-[#152F40] border-[#DCE2E5] hover:border-[#152F40]'
+                            }`}
+                          >
+                            {option}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Home Highlight Checkbox */}

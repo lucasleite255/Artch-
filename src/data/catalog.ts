@@ -2238,22 +2238,35 @@ export function isProductOnSale(
   });
 }
 
+function normalizeCategoryTag(value: string): string {
+  return normalizeText(value).replace(/^\/+|\/+$/g, '').trim();
+}
+
 export function matchesCategory(
   product: Product,
   key: string,
   categoriesList: Category[] = CATEGORIES
 ): boolean {
-  const c = normalizeText(product.categories.join(' '));
+  const normalizedEntries = product.categories
+    .map(normalizeCategoryTag)
+    .filter(Boolean);
+
   const customCat = categoriesList.find((x) => x.slug === key && !x.isBuiltIn);
   if (customCat) {
-    const normalizedTags = product.categories.map((entry) => normalizeText(entry));
-    const candidates = [
-      normalizeText(customCat.tag),
-      normalizeText(`/${customCat.slug}/`),
-      normalizeText(`/${customCat.name}/`),
-    ].filter(Boolean);
-    return normalizedTags.some((entry) => candidates.includes(entry));
+    const candidates = new Set(
+      [customCat.tag, customCat.slug, customCat.name]
+        .map(normalizeCategoryTag)
+        .filter(Boolean)
+    );
+    return normalizedEntries.some((entry) => candidates.has(entry));
   }
+
+  const builtInCat = categoriesList.find((x) => x.slug === key);
+  const builtInCandidates = builtInCat
+    ? [builtInCat.tag, builtInCat.slug, builtInCat.name]
+        .map(normalizeCategoryTag)
+        .filter(Boolean)
+    : [];
 
   switch (key) {
     case 'black-friday':
@@ -2261,33 +2274,45 @@ export function matchesCategory(
     case 'sale':
       return isProductOnSale(product, categoriesList);
     case 'feminino':
-      return /\/feminino\//.test(c);
+      return normalizedEntries.some((entry) => entry === 'feminino');
     case 'masculino':
-      return /\/masculino\//.test(c);
+      return normalizedEntries.some((entry) => entry === 'masculino');
     case 'infantil':
-      return /infantil|infantis/.test(c);
-    case 'termicos':
-      return /malhas termicas/.test(c);
-    case 'casacos':
-      return /casacos|jaquetas|sobretudos/.test(c);
-    case 'calcados':
-      return /calcados/.test(c);
-    case 'acessorios':
-      return /acessorios/.test(c);
+      return normalizedEntries.some((entry) => entry === 'infantil' || entry === 'infantis');
+    case 'termicos': {
+      const candidates = new Set(['malhas termicas', 'termicos', ...builtInCandidates]);
+      return normalizedEntries.some((entry) => candidates.has(entry));
+    }
+    case 'casacos': {
+      const candidates = new Set([
+        'casacos e jaquetas',
+        'casacos',
+        'jaquetas',
+        'sobretudos',
+        ...builtInCandidates,
+      ]);
+      return normalizedEntries.some((entry) => candidates.has(entry));
+    }
+    case 'calcados': {
+      const candidates = new Set(['calcados', ...builtInCandidates]);
+      return normalizedEntries.some((entry) => candidates.has(entry));
+    }
+    case 'acessorios': {
+      const candidates = new Set(['acessorios', ...builtInCandidates]);
+      return normalizedEntries.some((entry) => candidates.has(entry));
+    }
     case 'plus-size':
-      return /plus size/.test(c);
+      return normalizedEntries.some((entry) => entry === 'plus size' || entry === 'plus-size');
     case 'neve':
       return /neve|impermeavel|ski/.test(normalizeText(product.name));
     default: {
-      const cat = categoriesList.find((x) => x.slug === key);
-      if (!cat) return false;
-      const targetTag = normalizeText(cat.source || cat.tag).replace(/^\/+|\/+$/g, '');
-      const targetSlug = normalizeText(cat.slug);
-      const targetName = normalizeText(cat.name);
-      return product.categories.some((entry) => {
-        const clean = normalizeText(entry).replace(/^\/+|\/+$/g, '');
-        return clean === targetTag || clean === targetSlug || clean === targetName;
-      });
+      if (!builtInCat) return false;
+      const targetTag = normalizeCategoryTag(builtInCat.source || builtInCat.tag);
+      const targetSlug = normalizeCategoryTag(builtInCat.slug);
+      const targetName = normalizeCategoryTag(builtInCat.name);
+      return normalizedEntries.some(
+        (clean) => clean === targetTag || clean === targetSlug || clean === targetName
+      );
     }
   }
 }

@@ -42,6 +42,9 @@ export interface Category {
   createdBy?: string;
 }
 
+export type HeroSlideFocalPoint = 'top' | 'center' | 'bottom' | 'left' | 'right';
+export type HeroSlideImageFit = 'cover' | 'contain';
+
 export interface HeroSlide {
   id: string;
   title: string;
@@ -50,6 +53,9 @@ export interface HeroSlide {
   ctaPath: string;
   mediaType: 'image' | 'video';
   imageUrl: string;
+  mobileImageUrl?: string;
+  focalPoint?: HeroSlideFocalPoint;
+  imageFit?: HeroSlideImageFit;
   videoUrl?: string;
   visible?: boolean;
   sortOrder?: number;

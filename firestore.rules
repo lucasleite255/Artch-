@@ -194,6 +194,9 @@ service cloud.firestore {
         'ctaPath',
         'mediaType',
         'imageUrl',
+        'mobileImageUrl',
+        'focalPoint',
+        'imageFit',
         'videoUrl',
         'visible',
         'sortOrder',
@@ -211,6 +214,9 @@ service cloud.firestore {
       isValidNavLink(data.ctaPath) &&
       data.mediaType is string && data.mediaType in ['image', 'video'] &&
       data.imageUrl is string && data.imageUrl.size() <= 1000 && (data.imageUrl == '' || isValidMediaUrl(data.imageUrl)) &&
+      (!('mobileImageUrl' in data) || (data.mobileImageUrl is string && data.mobileImageUrl.size() <= 1000 && (data.mobileImageUrl == '' || isValidMediaUrl(data.mobileImageUrl)))) &&
+      (!('focalPoint' in data) || (data.focalPoint is string && data.focalPoint in ['top', 'center', 'bottom', 'left', 'right'])) &&
+      (!('imageFit' in data) || (data.imageFit is string && data.imageFit in ['cover', 'contain'])) &&
       data.videoUrl is string && data.videoUrl.size() <= 1000 && (data.videoUrl == '' || isValidMediaUrl(data.videoUrl)) &&
       ((data.mediaType == 'image' && isValidMediaUrl(data.imageUrl)) || (data.mediaType == 'video' && isValidMediaUrl(data.videoUrl))) &&
       data.visible is bool &&
@@ -450,6 +456,9 @@ service cloud.firestore {
           'ctaPath',
           'mediaType',
           'imageUrl',
+          'mobileImageUrl',
+          'focalPoint',
+          'imageFit',
           'videoUrl',
           'visible',
           'sortOrder',

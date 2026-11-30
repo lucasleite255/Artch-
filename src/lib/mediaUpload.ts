@@ -193,6 +193,49 @@ export async function listSiteMediaLibrary(): Promise<SiteMediaAsset[]> {
   }
 }
 
+export interface GeneratedTitleResult {
+  title: string;
+  suggestions: string[];
+}
+
+export async function generateProductTitleFromImage(params: {
+  imageUrl: string;
+  brand?: string;
+  categories?: string[];
+}): Promise<GeneratedTitleResult> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Faça login com sua conta administradora para gerar títulos.');
+  }
+
+  const idToken = await user.getIdToken();
+  const response = await fetch('/api/ai/generate-product-title', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      imageUrl: params.imageUrl,
+      brand: params.brand || '',
+      categories: params.categories || [],
+    }),
+  });
+
+  const data = (await response.json().catch(() => ({}))) as Partial<GeneratedTitleResult> & {
+    error?: string;
+  };
+
+  if (!response.ok || !data.title) {
+    throw new Error(data.error || 'Não foi possível gerar o título pela imagem.');
+  }
+
+  return {
+    title: data.title,
+    suggestions: Array.isArray(data.suggestions) ? data.suggestions : [],
+  };
+}
+
 export async function captureVideoPosterBlob(videoFile: File): Promise<Blob | null> {
   return new Promise((resolve) => {
     const objectUrl = URL.createObjectURL(videoFile);

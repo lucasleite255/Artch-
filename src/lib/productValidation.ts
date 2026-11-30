@@ -404,6 +404,12 @@ export const PRESET_CAMPAIGN_IMAGES = [
   { label: 'Fachada Loja Asa Sul', url: '/assets/campaign/loja-restaurada.png' },
 ] as const;
 
+export const HERO_SLIDE_FOCAL_POINTS = ['top', 'center', 'bottom', 'left', 'right'] as const;
+export const HERO_SLIDE_IMAGE_FITS = ['cover', 'contain'] as const;
+
+export type HeroSlideFocalPointValue = (typeof HERO_SLIDE_FOCAL_POINTS)[number];
+export type HeroSlideImageFitValue = (typeof HERO_SLIDE_IMAGE_FITS)[number];
+
 export interface HeroSlideDraftInput {
   id?: string;
   title: string;
@@ -412,6 +418,9 @@ export interface HeroSlideDraftInput {
   ctaPath: string;
   mediaType: 'image' | 'video';
   imageUrl?: string;
+  mobileImageUrl?: string;
+  focalPoint?: HeroSlideFocalPointValue;
+  imageFit?: HeroSlideImageFitValue;
   videoUrl?: string;
   visible: boolean;
   sortOrder: number;
@@ -426,6 +435,9 @@ export interface ValidatedHeroSlidePayload {
   ctaPath: string;
   mediaType: 'image' | 'video';
   imageUrl: string;
+  mobileImageUrl: string;
+  focalPoint: HeroSlideFocalPointValue;
+  imageFit: HeroSlideImageFitValue;
   videoUrl: string;
   visible: boolean;
   sortOrder: number;
@@ -492,6 +504,25 @@ export function validateHeroSlideDraft(input: HeroSlideDraftInput): {
     errors.push('A foto do slide deve ser enviada ou usar URL https://, /uploads/ ou /assets/.');
   }
 
+  const mobileImageUrl = (input.mobileImageUrl || '').trim().slice(0, PRODUCT_LIMITS.imageUrlMax);
+  if (mobileImageUrl && !isValidMediaUrl(mobileImageUrl)) {
+    errors.push(
+      'A foto para celular deve ser enviada ou usar URL https://, /uploads/ ou /assets/.'
+    );
+  }
+
+  const focalPoint: HeroSlideFocalPointValue = HERO_SLIDE_FOCAL_POINTS.includes(
+    input.focalPoint as HeroSlideFocalPointValue
+  )
+    ? (input.focalPoint as HeroSlideFocalPointValue)
+    : 'center';
+
+  const imageFit: HeroSlideImageFitValue = HERO_SLIDE_IMAGE_FITS.includes(
+    input.imageFit as HeroSlideImageFitValue
+  )
+    ? (input.imageFit as HeroSlideImageFitValue)
+    : 'cover';
+
   const videoUrl = (input.videoUrl || '').trim().slice(0, PRODUCT_LIMITS.imageUrlMax);
   if (videoUrl && !isValidMediaUrl(videoUrl)) {
     errors.push('O vídeo do slide deve ser enviado ou usar URL https://, /uploads/ ou /assets/.');
@@ -528,6 +559,9 @@ export function validateHeroSlideDraft(input: HeroSlideDraftInput): {
       ctaPath,
       mediaType,
       imageUrl,
+      mobileImageUrl,
+      focalPoint,
+      imageFit,
       videoUrl,
       visible: input.visible !== false,
       sortOrder,

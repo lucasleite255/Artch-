@@ -1,7 +1,10 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -639,6 +642,215 @@ function injectProductMetaHtml(
   return updated.replace('</head>', `    ${extraTags}\n  </head>`);
 }
 
+const EXT_TO_IMAGE_MIME: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+};
+
+const MAX_AI_IMAGE_BYTES = 5 * 1024 * 1024;
+
+function isBlockedIpAddress(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase();
+  if (normalized.startsWith('::ffff:')) {
+    return isBlockedIpAddress(normalized.slice(7));
+  }
+  const version = net.isIP(normalized);
+  if (version === 4) {
+    const parts = normalized.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return true;
+    }
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (version === 6) {
+    if (normalized === '::' || normalized === '::1') return true;
+    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
+    if (/^fe[89ab]/.test(normalized)) return true;
+    if (normalized.startsWith('ff')) return true;
+    return false;
+  }
+  return true;
+}
+
+async function loadImageForAiTitle(
+  rawUrl: string
+): Promise<{ ok: true; dataBase64: string; mimeType: string } | { ok: false; error: string }> {
+  const url = rawUrl.trim();
+  if (!url || url.length > 1000) {
+    return { ok: false, error: 'Informe uma foto válida da peça para gerar o título.' };
+  }
+
+  if (url.startsWith('/uploads/')) {
+    const filename = url.slice('/uploads/'.length);
+    if (!filenameToMediaId(filename)) {
+      return { ok: false, error: 'Nome de imagem inválido em /uploads/.' };
+    }
+    const ext = path.extname(filename).toLowerCase();
+    const mimeType = EXT_TO_IMAGE_MIME[ext];
+    if (!mimeType) {
+      return { ok: false, error: 'Use uma foto (JPG, PNG, WebP ou AVIF) para gerar o título.' };
+    }
+
+    const resolved = path.resolve(UPLOADS_DIR, filename);
+    if (!resolved.startsWith(UPLOADS_DIR + path.sep)) {
+      return { ok: false, error: 'Caminho de imagem não permitido.' };
+    }
+
+    let filePath: string | null = fs.existsSync(resolved) ? resolved : null;
+    if (!filePath) {
+      filePath = await restoreMediaFileFromFirestore(filename);
+    }
+    if (!filePath || !fs.existsSync(filePath)) {
+      return { ok: false, error: 'A foto selecionada não foi encontrada no servidor.' };
+    }
+
+    const stat = await fs.promises.stat(filePath);
+    if (stat.size <= 0 || stat.size > MAX_AI_IMAGE_BYTES) {
+      return { ok: false, error: 'A imagem excede o limite de 5 MB para análise.' };
+    }
+
+    const buffer = await fs.promises.readFile(filePath);
+    return { ok: true, dataBase64: buffer.toString('base64'), mimeType };
+  }
+
+  if (url.startsWith('/assets/')) {
+    const relPath = url.slice('/assets/'.length).replace(/^\/+/, '');
+    if (!relPath || relPath.includes('\0')) {
+      return { ok: false, error: 'Caminho de imagem inválido no acervo.' };
+    }
+    const ext = path.extname(relPath).toLowerCase();
+    const mimeType = EXT_TO_IMAGE_MIME[ext];
+    if (!mimeType) {
+      return { ok: false, error: 'Formato de imagem não suportado para gerar o título.' };
+    }
+
+    const candidateBases = [
+      path.resolve(process.cwd(), 'public', 'assets'),
+      path.resolve(process.cwd(), 'dist', 'assets'),
+    ];
+    for (const baseDir of candidateBases) {
+      const resolved = path.resolve(baseDir, relPath);
+      if (!resolved.startsWith(baseDir + path.sep)) {
+        continue;
+      }
+      if (fs.existsSync(resolved)) {
+        const stat = await fs.promises.stat(resolved);
+        if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_AI_IMAGE_BYTES) {
+          return { ok: false, error: 'A imagem do acervo é inválida ou maior que 5 MB.' };
+        }
+        const buffer = await fs.promises.readFile(resolved);
+        return { ok: true, dataBase64: buffer.toString('base64'), mimeType };
+      }
+    }
+    return { ok: false, error: 'A foto informada não foi encontrada no acervo do site.' };
+  }
+
+  if (url.startsWith('https://')) {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return { ok: false, error: 'URL da foto inválida.' };
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return { ok: false, error: 'Use apenas links públicos HTTPS para a foto.' };
+    }
+    const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      !hostname ||
+      hostname === 'localhost' ||
+      hostname.endsWith('.local') ||
+      hostname.endsWith('.internal')
+    ) {
+      return { ok: false, error: 'Endereço de imagem externo não permitido.' };
+    }
+
+    if (net.isIP(hostname)) {
+      if (isBlockedIpAddress(hostname)) {
+        return { ok: false, error: 'Endereço de imagem externo não permitido.' };
+      }
+    } else {
+      let records: Array<{ address: string }>;
+      try {
+        records = await dns.lookup(hostname, { all: true });
+      } catch {
+        return { ok: false, error: 'Não foi possível localizar o servidor da imagem informada.' };
+      }
+      if (records.length === 0 || records.some((r) => isBlockedIpAddress(r.address))) {
+        return { ok: false, error: 'Endereço de imagem externo não permitido.' };
+      }
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(parsed.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (response.status >= 300 && response.status < 400) {
+        return {
+          ok: false,
+          error: 'Use o link direto da imagem (sem redirecionamento) ou envie a foto do dispositivo.',
+        };
+      }
+      if (!response.ok) {
+        return { ok: false, error: 'Não foi possível baixar a imagem pela URL informada.' };
+      }
+      const rawType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      const normalizedMime = rawType === 'image/jpg' ? 'image/jpeg' : rawType;
+      if (!(normalizedMime in ALLOWED_IMAGE_MIMES)) {
+        return { ok: false, error: 'A URL informada não aponta para uma imagem suportada.' };
+      }
+      const declaredLen = Number(response.headers.get('content-length') || '0');
+      if (declaredLen > MAX_AI_IMAGE_BYTES) {
+        return { ok: false, error: 'A imagem externa excede o limite de 5 MB.' };
+      }
+      const arrayBuf = await response.arrayBuffer();
+      if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > MAX_AI_IMAGE_BYTES) {
+        return { ok: false, error: 'A imagem externa é vazia ou excede o limite de 5 MB.' };
+      }
+      return {
+        ok: true,
+        dataBase64: Buffer.from(arrayBuf).toString('base64'),
+        mimeType: normalizedMime,
+      };
+    } catch {
+      return { ok: false, error: 'Tempo esgotado ou falha ao ler a imagem pela URL informada.' };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return { ok: false, error: 'Envie uma foto da peça antes de gerar o título.' };
+}
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', true);
@@ -871,6 +1083,167 @@ async function startServer() {
       res.status(500).json({ error: 'Erro ao listar imagens do acervo.' });
     }
   });
+
+  app.post(
+    '/api/ai/generate-product-title',
+    express.json({ limit: '64kb' }),
+    async (req: Request, res: Response) => {
+      try {
+        const authCheck = await verifyAdminToken(req.headers.authorization);
+        if (!authCheck.ok) {
+          res.status(401).json({ error: authCheck.reason || 'Não autorizado.' });
+          return;
+        }
+
+        const ai = getGeminiClient();
+        if (!ai) {
+          res.status(503).json({
+            error:
+              'A chave da API Gemini não está configurada. Verifique GEMINI_API_KEY em Settings > Secrets.',
+          });
+          return;
+        }
+
+        const body = (req.body || {}) as {
+          imageUrl?: unknown;
+          brand?: unknown;
+          categories?: unknown;
+        };
+
+        const imageUrl = typeof body.imageUrl === 'string' ? body.imageUrl.trim() : '';
+        if (!imageUrl) {
+          res.status(400).json({
+            error: 'Adicione pelo menos uma foto da peça antes de gerar o título.',
+          });
+          return;
+        }
+
+        const loaded = await loadImageForAiTitle(imageUrl);
+        if (!loaded.ok) {
+          res.status(400).json({ error: loaded.error });
+          return;
+        }
+
+        const rawBrand = typeof body.brand === 'string' ? body.brand.trim().slice(0, 80) : '';
+        const cleanBrand =
+          rawBrand && rawBrand.toLowerCase() !== 'seleção artchê' ? rawBrand : '';
+        const cleanCategories = Array.isArray(body.categories)
+          ? body.categories
+              .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+              .map((c) => c.trim().replace(/^\/+|\/+$/g, '').slice(0, 40))
+              .slice(0, 6)
+          : [];
+
+        const contextLines = [
+          'Analise a imagem do produto de moda de inverno/viagem da loja Artchê e crie títulos comerciais em português do Brasil.',
+          cleanBrand ? `Marca informada: ${cleanBrand}.` : 'Marca: só cite marca se estiver claramente legível na peça.',
+          cleanCategories.length > 0
+            ? `Categorias selecionadas: ${cleanCategories.join(', ')}.`
+            : 'Identifique o tipo e gênero (Feminino, Masculino, Infantil ou Unissex) apenas se estiver claro na imagem.',
+          'Retorne 1 título principal (melhor opção) e 3 sugestões alternativas curtas e elegantes no estilo editorial de catálogo (máximo 75 caracteres cada, sem aspas, sem emojis, sem preço e sem palavras genéricas como "lindo" ou "promoção").',
+        ];
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: loaded.mimeType,
+                  data: loaded.dataBase64,
+                },
+              },
+              {
+                text: contextLines.join('\n'),
+              },
+            ],
+          },
+          config: {
+            systemInstruction:
+              'Você é redator(a) de catálogo de moda de inverno da loja Artchê (Brasília). Crie títulos objetivos, precisos e sofisticados em português do Brasil descrevendo tipo da peça, público (quando claro), material/detalhe marcante e cor principal (ex.: "Jaqueta Puffer Feminina Off-White com Capuz", "Bota Impermeável Masculina Couro Marrom", "Suéter Tricô Gola Alta Azul-Marinho"). Nunca invente detalhes que não aparecem na foto.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                title: {
+                  type: Type.STRING,
+                  description: 'Melhor título comercial principal da peça em português (até 75 caracteres).',
+                },
+                suggestions: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: 'Lista de 3 títulos alternativos variados em português (até 75 caracteres cada).',
+                },
+              },
+              required: ['title', 'suggestions'],
+            },
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
+          },
+        });
+
+        const rawJson = (response.text ?? '').trim();
+        let parsed: { title?: unknown; suggestions?: unknown } = {};
+        try {
+          parsed = JSON.parse(rawJson) as { title?: unknown; suggestions?: unknown };
+        } catch {
+          res.status(502).json({
+            error: 'Não foi possível interpretar o título gerado. Tente novamente.',
+          });
+          return;
+        }
+
+        const sanitizeTitle = (val: unknown): string =>
+          typeof val === 'string'
+            ? val.replace(/^["'“”]+|["'“”]+$/g, '').replace(/\s+/g, ' ').trim().slice(0, 140)
+            : '';
+
+        const primaryTitle = sanitizeTitle(parsed.title);
+        const suggestions = Array.isArray(parsed.suggestions)
+          ? Array.from(
+              new Set(
+                parsed.suggestions
+                  .map(sanitizeTitle)
+                  .filter((t) => t.length >= 2 && t.toLowerCase() !== primaryTitle.toLowerCase())
+              )
+            ).slice(0, 3)
+          : [];
+
+        if (!primaryTitle || primaryTitle.length < 2) {
+          res.status(502).json({
+            error: 'A IA não retornou um título válido para esta imagem. Tente novamente.',
+          });
+          return;
+        }
+
+        res.status(200).json({
+          title: primaryTitle,
+          suggestions,
+        });
+      } catch (err) {
+        console.error('AI title generation error:', err);
+        const msg = err instanceof Error ? err.message : String(err || '');
+        if (/API_KEY_INVALID|PERMISSION_DENIED|403|401/i.test(msg)) {
+          res.status(403).json({
+            error:
+              'Chave da API Gemini inválida ou sem permissão. Verifique em Settings > Secrets.',
+          });
+          return;
+        }
+        if (/RESOURCE_EXHAUSTED|429|quota/i.test(msg)) {
+          res.status(429).json({
+            error:
+              'Limite de uso da API Gemini atingido temporariamente. Aguarde alguns instantes ou verifique sua chave em Settings > Secrets.',
+          });
+          return;
+        }
+        res.status(500).json({
+          error: 'Não foi possível gerar o título pela imagem agora. Tente novamente.',
+        });
+      }
+    }
+  );
 
   app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
     if (req.path.startsWith('/api/') && err && typeof err === 'object' && 'type' in err) {

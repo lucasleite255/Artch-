@@ -347,6 +347,20 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({ child
               : '';
           const imageUrl =
             typeof data.imageUrl === 'string' ? data.imageUrl.trim() : '';
+          const mobileImageUrl =
+            typeof data.mobileImageUrl === 'string' ? data.mobileImageUrl.trim() : '';
+          const focalPoint =
+            data.focalPoint === 'top' ||
+            data.focalPoint === 'center' ||
+            data.focalPoint === 'bottom' ||
+            data.focalPoint === 'left' ||
+            data.focalPoint === 'right'
+              ? data.focalPoint
+              : undefined;
+          const imageFit =
+            data.imageFit === 'cover' || data.imageFit === 'contain'
+              ? data.imageFit
+              : undefined;
           const mediaType: 'image' | 'video' =
             data.mediaType === 'video' && videoUrl ? 'video' : 'image';
           return {
@@ -357,6 +371,9 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({ child
             ctaPath: String(data.ctaPath || '/catalogo/'),
             mediaType,
             imageUrl,
+            mobileImageUrl: mobileImageUrl || undefined,
+            focalPoint,
+            imageFit,
             videoUrl,
             visible: data.visible !== false,
             sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 50,
@@ -994,6 +1011,9 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({ child
             ctaPath: payload.ctaPath,
             mediaType: payload.mediaType,
             imageUrl: payload.imageUrl,
+            mobileImageUrl: payload.mobileImageUrl,
+            focalPoint: payload.focalPoint,
+            imageFit: payload.imageFit,
             videoUrl: payload.videoUrl,
             visible: payload.visible,
             sortOrder: payload.sortOrder,
@@ -1052,6 +1072,9 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({ child
             ctaPath: slide.ctaPath,
             mediaType: slide.mediaType,
             imageUrl: slide.imageUrl,
+            mobileImageUrl: slide.mobileImageUrl,
+            focalPoint: slide.focalPoint,
+            imageFit: slide.imageFit,
             videoUrl: slide.videoUrl,
             visible: slide.visible !== false,
             sortOrder: nextOrder,

@@ -47,7 +47,7 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({ onNavigate }) => {
 
   return (
     <section
-      className="relative isolate bg-[#152F40] overflow-hidden md:h-[520px]"
+      className="relative isolate bg-[#152F40] overflow-hidden md:h-[clamp(480px,36vw,600px)]"
       aria-label="Coleções Artchê"
       aria-roledescription="carrossel"
       onMouseEnter={() => setHovered(true)}
@@ -57,6 +57,7 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({ onNavigate }) => {
         {slides.map((slide, index) => {
           const isActive = index === safeIndex;
           const isExternal = /^https?:\/\//i.test(slide.ctaPath);
+          const isContain = slide.imageFit === 'contain';
           return (
             <div
               key={slide.id}
@@ -79,8 +80,9 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({ onNavigate }) => {
               <div
                 className="hidden md:block absolute inset-0 pointer-events-none"
                 style={{
-                  background:
-                    'linear-gradient(90deg, rgba(10, 28, 39, 0.85) 0%, rgba(10, 28, 39, 0.45) 52%, rgba(10, 28, 39, 0.1) 100%)',
+                  background: isContain
+                    ? 'linear-gradient(90deg, rgba(10, 28, 39, 0.72) 0%, rgba(10, 28, 39, 0.30) 40%, rgba(10, 28, 39, 0) 72%)'
+                    : 'linear-gradient(90deg, rgba(10, 28, 39, 0.85) 0%, rgba(10, 28, 39, 0.45) 52%, rgba(10, 28, 39, 0.1) 100%)',
                 }}
                 aria-hidden="true"
               />
