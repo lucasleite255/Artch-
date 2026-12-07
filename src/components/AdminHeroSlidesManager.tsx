@@ -275,8 +275,8 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('video/')) {
-      setVideoError('Selecione um vídeo MP4, WebM ou MOV.');
+    if (!file.type.startsWith('video/') && !/\.(mp4|webm|mov|m4v)$/i.test(file.name)) {
+      setVideoError('Selecione um vídeo MP4, WebM, MOV ou M4V.');
       return;
     }
 
@@ -981,7 +981,8 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                         Vídeo do slide {mediaType === 'video' ? '*' : '(opcional)'}
                       </span>
                       <span className="text-[11px] text-[#566773]">
-                        MP4, WebM ou MOV (até 25 MB). Salvo permanentemente e reproduzido sem som.
+                        MP4, WebM, MOV ou M4V (até 40 MB). Salvo permanentemente no banco de dados e
+                        reproduzido sem som.
                       </span>
                     </div>
 
@@ -989,7 +990,7 @@ export const AdminHeroSlidesManager: React.FC<AdminHeroSlidesManagerProps> = ({
                       <input
                         ref={videoFileInputRef}
                         type="file"
-                        accept="video/mp4,video/webm,video/quicktime"
+                        accept="video/mp4,video/webm,video/quicktime,video/x-m4v,.mp4,.webm,.mov,.m4v"
                         onChange={(e) => void handleUploadVideo(e)}
                         className="sr-only"
                       />

@@ -45,7 +45,10 @@ function parseLocation(loc: { pathname: string; search: string; hash: string }):
   if (segments[0] === 'produto' && segments[1]) {
     return { view: 'product', productId: segments[1] };
   }
-  if (segments[0] === 'admin' || segments[0] === 'painel') {
+  if (segments[0] === 'login') {
+    return { view: 'admin-login', redirectTo: params.get('redirect') || undefined };
+  }
+  if (segments[0] === 'admin' || segments[0] === 'painel' || segments[0] === 'dashboard') {
     if (segments[1] === 'login') {
       return { view: 'admin-login', redirectTo: params.get('redirect') || undefined };
     }
@@ -160,11 +163,17 @@ function AppContent() {
 
   useEffect(() => {
     if (route.view === 'admin' && authReady && !checkingAdmin && !isAdmin) {
-      const target =
-        urlState.pathname + urlState.search !== '/admin/' &&
-        urlState.pathname + urlState.search !== '/painel/'
-          ? `/admin/login/?redirect=${encodeURIComponent(urlState.pathname + urlState.search)}`
-          : '/admin/login/';
+      const requested = `${urlState.pathname}${urlState.search}`;
+      const isPlainRootDashboard =
+        requested === '/admin' ||
+        requested === '/admin/' ||
+        requested === '/painel' ||
+        requested === '/painel/' ||
+        requested === '/dashboard' ||
+        requested === '/dashboard/';
+      const target = isPlainRootDashboard
+        ? '/login/'
+        : `/login/?redirect=${encodeURIComponent(requested)}`;
       window.history.replaceState({}, '', target);
       const nextUrl = new URL(target, window.location.origin);
       setUrlState({
@@ -184,9 +193,14 @@ function AppContent() {
     }
   }, [route]);
 
-  const navigate = useCallback((path: string) => {
+  const navigate = useCallback((path: string, options?: { replace?: boolean }) => {
     const nextUrl = new URL(path, window.location.origin);
-    window.history.pushState({}, '', nextUrl.pathname + nextUrl.search + nextUrl.hash);
+    const fullPath = nextUrl.pathname + nextUrl.search + nextUrl.hash;
+    if (options?.replace) {
+      window.history.replaceState({}, '', fullPath);
+    } else {
+      window.history.pushState({}, '', fullPath);
+    }
     setUrlState({
       pathname: nextUrl.pathname,
       search: nextUrl.search,
@@ -248,7 +262,12 @@ function AppContent() {
   const bagIds = useMemo(() => new Set(bag.map((item) => item.product.id)), [bag]);
 
   if (route.view === 'admin-login') {
-    return <AdminLoginPage redirectTo={route.redirectTo} onNavigate={navigate} />;
+    return (
+      <AdminLoginPage
+        redirectTo={route.redirectTo}
+        onNavigate={(path, options) => navigate(path, options)}
+      />
+    );
   }
 
   if (route.view === 'admin' && (!authReady || checkingAdmin || !isAdmin)) {

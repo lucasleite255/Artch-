@@ -37,15 +37,17 @@ const ALLOWED_VIDEO_MIMES: Record<string, string> = {
   'video/mp4': '.mp4',
   'video/webm': '.webm',
   'video/quicktime': '.mov',
+  'video/x-m4v': '.m4v',
 };
 
 const MAX_IMAGE_BYTES = 680 * 1024;
-const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 40 * 1024 * 1024;
 const VIDEO_CHUNK_BYTES = 512 * 1024;
+const MAX_VIDEO_CHUNKS = 85;
 
 function filenameToMediaId(filename: string): string | null {
   const clean = filename.trim();
-  if (!/^[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp|avif|mp4|webm|mov)$/i.test(clean)) return null;
+  if (!/^[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp|avif|mp4|webm|mov|m4v)$/i.test(clean)) return null;
   const mediaId = clean.toLowerCase().replace(/\./g, '-');
   if (!/^[a-zA-Z0-9_-]{2,64}$/.test(mediaId)) return null;
   return mediaId;
@@ -137,15 +139,15 @@ async function persistVideoToFirestore(params: {
   if (params.body.length > MAX_VIDEO_BYTES) {
     return {
       ok: false,
-      error: 'O vídeo excede o limite de 25 MB para armazenamento permanente.',
+      error: 'O vídeo excede o limite de 40 MB para armazenamento permanente.',
     };
   }
 
   const chunkCount = Math.ceil(params.body.length / VIDEO_CHUNK_BYTES);
-  if (chunkCount < 1 || chunkCount > 60) {
+  if (chunkCount < 1 || chunkCount > MAX_VIDEO_CHUNKS) {
     return {
       ok: false,
-      error: 'O vídeo excede o limite de 25 MB para armazenamento permanente.',
+      error: 'O vídeo excede o limite de 40 MB para armazenamento permanente.',
     };
   }
 
@@ -401,7 +403,7 @@ async function listFirestoreMediaAssets(
       const isVid =
         declaredType === 'video' ||
         mimeType.startsWith('video/') ||
-        /\.(mp4|webm|mov)$/i.test(fn);
+        /\.(mp4|webm|mov|m4v)$/i.test(fn);
       const ts = row.document?.fields?.createdAt?.timestampValue;
       const mtimeMs = ts ? Date.parse(ts) || 0 : 0;
       out.push({ filename: fn, mediaType: isVid ? 'video' : 'image', mtimeMs });
@@ -855,13 +857,18 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', true);
 
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.status(200).json({ ok: true, uploads: true });
+  });
+
   app.use(
     '/uploads',
     express.static(UPLOADS_DIR, {
       maxAge: '7d',
       acceptRanges: true,
       setHeaders: (res, filePath) => {
-        if (filePath.toLowerCase().endsWith('.mov')) {
+        const lower = filePath.toLowerCase();
+        if (lower.endsWith('.mov') || lower.endsWith('.m4v')) {
           res.setHeader('Content-Type', 'video/mp4');
         }
       },
@@ -875,12 +882,14 @@ async function startServer() {
       return;
     }
 
+    const lower = filename.toLowerCase();
     res.sendFile(restoredPath, {
       maxAge: '7d',
       acceptRanges: true,
-      headers: filename.toLowerCase().endsWith('.mov')
-        ? { 'Content-Type': 'video/mp4' }
-        : undefined,
+      headers:
+        lower.endsWith('.mov') || lower.endsWith('.m4v')
+          ? { 'Content-Type': 'video/mp4' }
+          : undefined,
     });
   });
   app.use('/uploads', (_req: Request, res: Response) => {
@@ -889,7 +898,7 @@ async function startServer() {
 
   app.post(
     '/api/media/upload',
-    express.raw({ type: ['image/*', 'video/*'], limit: '28mb' }),
+    express.raw({ type: ['image/*', 'video/*'], limit: '44mb' }),
     async (req: Request, res: Response) => {
       try {
         const authCheck = await verifyAdminToken(req.headers.authorization);
@@ -905,7 +914,7 @@ async function startServer() {
         if (!isImage && !isVideo) {
           res.status(400).json({
             error:
-              'Formato não suportado. Use imagens (JPG, PNG, WebP, AVIF) ou vídeos (MP4, WebM, MOV).',
+              'Formato não suportado. Use imagens (JPG, PNG, WebP, AVIF) ou vídeos (MP4, WebM, MOV, M4V).',
           });
           return;
         }
@@ -926,7 +935,7 @@ async function startServer() {
         if (isVideo && body.length > MAX_VIDEO_BYTES) {
           res.status(413).json({
             error:
-              'O vídeo excede o limite de 25 MB para armazenamento permanente. Envie um vídeo MP4 de até 25 MB.',
+              'O vídeo excede o limite de 40 MB para armazenamento permanente. Envie um vídeo MP4 de até 40 MB.',
           });
           return;
         }
@@ -992,7 +1001,7 @@ async function startServer() {
       }
 
       const imageExts = new Set(['.jpg', '.jpeg', '.png', '.webp', '.avif']);
-      const videoExts = new Set(['.mp4', '.webm', '.mov']);
+      const videoExts = new Set(['.mp4', '.webm', '.mov', '.m4v']);
       const ignoredSubdirs = new Set(['aistudio', 'brands']);
       const ignoredFiles = new Set(['artche-logo.png']);
 
@@ -1250,7 +1259,7 @@ async function startServer() {
       const payloadErr = err as { type?: string };
       if (payloadErr.type === 'entity.too.large') {
         res.status(413).json({
-          error: 'O arquivo excede o tamanho máximo permitido (25 MB) para armazenamento permanente.',
+          error: 'O arquivo excede o tamanho máximo permitido (40 MB) para armazenamento permanente.',
         });
         return;
       }

@@ -5,16 +5,19 @@ import { ArtcheLogo } from './ArtcheLogo';
 
 interface AdminLoginPageProps {
   redirectTo?: string;
-  onNavigate: (path: string) => void;
+  onNavigate: (path: string, options?: { replace?: boolean }) => void;
 }
 
 function resolveSafeRedirect(redirectTo?: string): string {
-  if (!redirectTo) return '/admin/';
+  if (!redirectTo) return '/painel/';
   const trimmed = redirectTo.trim();
-  if (/^\/(admin|painel)(\/|\?|$)/.test(trimmed) && !trimmed.startsWith('/admin/login')) {
+  if (
+    /^\/(admin|painel|dashboard)(\/|\?|$)/.test(trimmed) &&
+    !/^\/(admin|painel|dashboard)\/login(\/|\?|$)/.test(trimmed)
+  ) {
     return trimmed;
   }
-  return '/admin/';
+  return '/painel/';
 }
 
 export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ redirectTo, onNavigate }) => {
@@ -41,13 +44,15 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ redirectTo, onNa
 
   useEffect(() => {
     if (authReady && !checkingAdmin && isAdmin) {
-      onNavigate(resolveSafeRedirect(redirectTo));
+      onNavigate(resolveSafeRedirect(redirectTo), { replace: true });
     }
   }, [authReady, checkingAdmin, isAdmin, redirectTo, onNavigate]);
 
   const translateAuthError = (err: unknown): string => {
     const code = (err as { code?: string } | null)?.code;
     switch (code) {
+      case 'auth/unauthorized-domain':
+        return `Este domínio (${typeof window !== 'undefined' ? window.location.hostname : 'atual'}) ainda não está autorizado no Firebase Console. Adicione-o em Authentication → Settings → Authorized domains.`;
       case 'auth/operation-not-allowed':
         return 'O login por e-mail e senha ainda não está ativado no Firebase Console (Authentication → Sign-in method → E-mail/senha). Ative esse provedor no console ou entre com “Entrar com Google”.';
       case 'auth/invalid-credential':

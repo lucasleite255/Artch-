@@ -412,8 +412,8 @@
           "type": "string",
           "minLength": 5,
           "maxLength": 96,
-          "pattern": "^[a-zA-Z0-9_\\-]+\\.(jpg|jpeg|png|webp|avif|mp4|webm|mov)$",
-          "description": "Public filename served under /uploads/<filename>."
+          "pattern": "^[a-zA-Z0-9_\\-]+\\.(jpg|jpeg|png|webp|avif|mp4|webm|mov|m4v)$",
+          "description": "Public filename served under /uploads/<filename> or directly from Firestore."
         },
         "mimeType": {
           "type": "string",
@@ -424,7 +424,8 @@
             "image/avif",
             "video/mp4",
             "video/webm",
-            "video/quicktime"
+            "video/quicktime",
+            "video/x-m4v"
           ],
           "description": "Media MIME type."
         },
@@ -442,14 +443,14 @@
         "chunkCount": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 60,
-          "description": "Number of chunks stored in the chunks subcollection (0 for inline images, 1..60 for videos)."
+          "maximum": 85,
+          "description": "Number of chunks stored in the chunks subcollection (0 for inline images, 1..85 for videos)."
         },
         "size": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 26214400,
-          "description": "Decoded byte size of the media file (up to 25 MB for videos)."
+          "maximum": 41943040,
+          "description": "Decoded byte size of the media file (up to 40 MB for videos)."
         },
         "status": {
           "type": "string",
@@ -502,7 +503,7 @@
         "index": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 59,
+          "maximum": 84,
           "description": "Zero-based chunk index."
         },
         "dataBase64": {

@@ -27,6 +27,7 @@ import {
   EditorialLayersGraphic,
   StorefrontGraphic,
 } from './CampaignVisual';
+import { ResolvedImage } from './ResolvedMedia';
 
 interface HomePageProps {
   products: Product[];
@@ -159,7 +160,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                 }}
                 className="group relative flex-none w-[64%] sm:w-[40%] md:w-[30%] lg:w-[calc((100%-64px)/5)] aspect-[4/5] snap-start overflow-hidden bg-[#F5F6F5] border border-[#DCE2E5]/80"
               >
-                <img
+                <ResolvedImage
                   src={coverUrl}
                   alt={cat.name}
                   width={480}
@@ -167,6 +168,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                   loading="lazy"
                   onError={(e) => {
                     const img = e.currentTarget;
+                    if (!img) return;
                     const step = img.dataset.fallbackStep || '0';
                     if (step === '0' && fallbackCover && !img.src.endsWith(fallbackCover)) {
                       img.dataset.fallbackStep = '1';

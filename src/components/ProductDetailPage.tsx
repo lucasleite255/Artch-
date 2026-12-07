@@ -19,6 +19,11 @@ import {
   toAbsoluteSiteUrl,
 } from '../data/catalog';
 import { useCatalog } from '../context/CatalogContext';
+import {
+  isUploadMediaUrl,
+  resolveMediaUrlAsync,
+  useResolvedMediaUrl,
+} from '../lib/mediaResolver';
 import { GarmentVisual } from './GarmentVisual';
 import { ProductCard } from './ProductCard';
 
@@ -81,6 +86,16 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
 
     return imageSlides;
   }, [product]);
+
+  const activeVideoRawUrl = product?.videoUrl?.trim() || '';
+  const fallbackPosterRaw = product?.cover || product?.images[0] || '';
+  const {
+    url: resolvedVideoUrl,
+    resolving: resolvingVideo,
+    failed: videoResolveFailed,
+    fallbackFromFirestore: fallbackVideo,
+  } = useResolvedMediaUrl(activeVideoRawUrl);
+  const { url: resolvedPosterUrl } = useResolvedMediaUrl(fallbackPosterRaw);
 
   if (!product) {
     return (
@@ -158,6 +173,9 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
     setCopyStatus(null);
     try {
       if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        const loadableSrc = activePhotoPath
+          ? await resolveMediaUrlAsync(activePhotoPath)
+          : productPhotoUrl;
         const img = new Image();
         img.crossOrigin = 'anonymous';
         const pngBlob = await new Promise<Blob>((resolve, reject) => {
@@ -181,7 +199,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
             }
           };
           img.onerror = () => reject(new Error('Falha ao carregar foto'));
-          img.src = productPhotoUrl;
+          img.src = loadableSrc || productPhotoUrl;
         });
 
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
@@ -240,17 +258,40 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
               </span>
             )}
             {activeSlide?.type === 'video' ? (
-              <video
-                src={activeSlide.url}
-                poster={fallbackPoster}
-                controls
-                autoPlay
-                muted
-                loop
-                playsInline
-                aria-label={`Vídeo de ${product.name}`}
-                className="w-full h-full object-cover bg-[#0E2636]"
-              />
+              resolvedVideoUrl && !videoResolveFailed ? (
+                <video
+                  key={resolvedVideoUrl}
+                  src={resolvedVideoUrl}
+                  poster={resolvedPosterUrl || undefined}
+                  controls
+                  autoPlay
+                  muted
+                  loop
+                  playsInline
+                  aria-label={`Vídeo de ${product.name}`}
+                  onError={() => {
+                    if (isUploadMediaUrl(activeSlide.url)) {
+                      fallbackVideo();
+                    }
+                  }}
+                  className="w-full h-full object-cover bg-[#0E2636]"
+                />
+              ) : resolvingVideo ? (
+                <div className="relative w-full h-full bg-[#0E2636] flex items-center justify-center">
+                  {resolvedPosterUrl && (
+                    <img
+                      src={resolvedPosterUrl}
+                      alt={product.name}
+                      className="w-full h-full object-cover opacity-55"
+                    />
+                  )}
+                  <span className="absolute px-3.5 py-2 bg-[#152F40]/90 text-white text-xs border border-white/25">
+                    Carregando vídeo…
+                  </span>
+                </div>
+              ) : (
+                <GarmentVisual product={product} forceImage angleIndex={0} />
+              )
             ) : (
               <GarmentVisual
                 product={product}
@@ -282,12 +323,22 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
                 >
                   {slide.type === 'video' ? (
                     <div className="w-full h-full relative bg-[#152F40]">
-                      <video
-                        src={slide.url}
-                        muted
-                        preload="metadata"
-                        className="w-full h-full object-cover opacity-80"
-                      />
+                      {resolvedVideoUrl ? (
+                        <video
+                          key={resolvedVideoUrl}
+                          src={resolvedVideoUrl}
+                          poster={resolvedPosterUrl || undefined}
+                          muted
+                          preload="metadata"
+                          className="w-full h-full object-cover opacity-80"
+                        />
+                      ) : resolvedPosterUrl ? (
+                        <img
+                          src={resolvedPosterUrl}
+                          alt={`Vídeo de ${product.name}`}
+                          className="w-full h-full object-cover opacity-75"
+                        />
+                      ) : null}
                       <span
                         className="absolute inset-0 grid place-items-center text-white"
                         aria-hidden="true"

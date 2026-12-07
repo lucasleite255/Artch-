@@ -4,6 +4,7 @@ import { useCatalog } from '../context/CatalogContext';
 import { normalizeText } from '../data/catalog';
 import { PRESET_CAMPAIGN_IMAGES, PRESET_PRODUCT_IMAGES } from '../lib/productValidation';
 import { SiteMediaAsset, listSiteMediaLibrary } from '../lib/mediaUpload';
+import { ResolvedImage } from './ResolvedMedia';
 
 export interface SiteAssetChoice {
   url: string;
@@ -262,7 +263,7 @@ export const SiteAssetPicker: React.FC<SiteAssetPickerProps> = ({
                       aspectRatio === '4/3' ? 'aspect-[4/3]' : 'aspect-[4/5]'
                     } bg-[#F5F6F5] overflow-hidden mb-1`}
                   >
-                    <img
+                    <ResolvedImage
                       src={choice.url}
                       alt={choice.label}
                       loading="lazy"

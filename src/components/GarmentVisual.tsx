@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Play } from 'lucide-react';
 import { Product } from '../types/catalog';
+import { isUploadMediaUrl, useResolvedMediaUrl } from '../lib/mediaResolver';
 
 interface GarmentVisualProps {
   product: Product;
@@ -23,29 +24,48 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
       : product.images[angleIndex] || product.cover || product.images[0] || '';
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const triedImageFallbackRef = useRef(false);
+  const triedVideoFallbackRef = useRef(false);
   const [failed, setFailed] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
 
   useEffect(() => {
     setFailed(false);
+    triedImageFallbackRef.current = false;
   }, [src]);
 
   useEffect(() => {
     setVideoFailed(false);
     setIsPlaying(false);
+    triedVideoFallbackRef.current = false;
   }, [product.videoUrl, product.coverType]);
 
   const trimmedVideoUrl = product.videoUrl?.trim() || '';
-  const shouldRenderVideoCover =
+  const wantsVideoCover =
     !forceImage &&
     angleIndex === 0 &&
     product.coverType === 'video' &&
     Boolean(trimmedVideoUrl) &&
     !videoFailed;
 
+  const {
+    url: resolvedImageUrl,
+    resolving: resolvingImage,
+    failed: imageResolveFailed,
+    fallbackFromFirestore: fallbackImage,
+  } = useResolvedMediaUrl(src);
+
+  const {
+    url: resolvedVideoUrl,
+    failed: videoResolveFailed,
+    fallbackFromFirestore: fallbackVideo,
+  } = useResolvedMediaUrl(wantsVideoCover ? trimmedVideoUrl : '');
+
+  const shouldRenderVideoElement = wantsVideoCover && Boolean(resolvedVideoUrl) && !videoResolveFailed;
+
   useEffect(() => {
-    if (!shouldRenderVideoCover) return;
+    if (!shouldRenderVideoElement) return;
     const el = videoRef.current;
     if (!el) return;
 
@@ -98,9 +118,9 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
       observer?.disconnect();
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [shouldRenderVideoCover, trimmedVideoUrl]);
+  }, [shouldRenderVideoElement, resolvedVideoUrl]);
 
-  if (shouldRenderVideoCover && trimmedVideoUrl) {
+  if (shouldRenderVideoElement && resolvedVideoUrl) {
     const tryManualPlay = (e: React.MouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
@@ -114,9 +134,9 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
       <div className="relative w-full h-full bg-[#0E2636]">
         <video
           ref={videoRef}
-          key={trimmedVideoUrl}
-          src={trimmedVideoUrl}
-          poster={src || undefined}
+          key={resolvedVideoUrl}
+          src={resolvedVideoUrl}
+          poster={resolvedImageUrl || undefined}
           autoPlay
           muted
           loop
@@ -140,7 +160,14 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
           }}
           onPlaying={() => setIsPlaying(true)}
           onPause={() => setIsPlaying(false)}
-          onError={() => setVideoFailed(true)}
+          onError={() => {
+            if (isUploadMediaUrl(trimmedVideoUrl) && !triedVideoFallbackRef.current) {
+              triedVideoFallbackRef.current = true;
+              fallbackVideo();
+              return;
+            }
+            setVideoFailed(true);
+          }}
           className={`w-full h-full object-cover ${className}`}
         />
         {!showVideoControls && !isPlaying && (
@@ -172,15 +199,26 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
   const isEditorialPhoto = Boolean(product.blackFriday || src.includes('/black-friday/'));
   const isCustomOrUploaded = src.startsWith('https://') || src.startsWith('/uploads/');
 
-  if (!failed && src) {
+  if (resolvingImage && src && !failed && !imageResolveFailed) {
+    return <div className={`w-full h-full bg-[#F5F6F5] ${className}`} aria-label={product.name} />;
+  }
+
+  if (!failed && !imageResolveFailed && resolvedImageUrl) {
     return (
       <img
-        src={src}
+        src={resolvedImageUrl}
         alt={product.name}
         width={480}
         height={600}
         loading={angleIndex === 0 ? 'lazy' : undefined}
-        onError={() => setFailed(true)}
+        onError={() => {
+          if (isUploadMediaUrl(src) && !triedImageFallbackRef.current) {
+            triedImageFallbackRef.current = true;
+            fallbackImage();
+            return;
+          }
+          setFailed(true);
+        }}
         className={`w-full h-full object-cover ${
           isEditorialPhoto || isCustomOrUploaded ? 'object-[center_18%]' : 'object-center'
         } ${className}`}

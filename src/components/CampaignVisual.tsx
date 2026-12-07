@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { HeroSlide } from '../types/catalog';
+import { isUploadMediaUrl, useResolvedMediaUrl } from '../lib/mediaResolver';
 
 export type CampaignSlideVariant = 'black-friday' | 'casal' | 'moda' | 'mala' | 'loja';
 
@@ -88,25 +89,46 @@ export const HeroSlideMedia: React.FC<{
   viewport?: 'auto' | 'desktop' | 'mobile';
 }> = ({ slide, isActive = true, viewport = 'auto' }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const triedVideoFallbackRef = useRef(false);
+  const triedImageFallbackRef = useRef(false);
   const [failedImage, setFailedImage] = useState(false);
   const [failedVideo, setFailedVideo] = useState(false);
 
   const mobileSrc = slide.mobileImageUrl?.trim() || '';
   const desktopSrc = slide.imageUrl?.trim() || '';
-  const resolvedPrimarySrc =
+  const videoSrcRaw = slide.videoUrl?.trim() || '';
+  const rawPrimarySrc =
     viewport === 'mobile' && mobileSrc ? mobileSrc : desktopSrc || mobileSrc;
+
+  const {
+    url: resolvedPrimarySrc,
+    failed: primaryImgResolveFailed,
+    fallbackFromFirestore: fallbackPrimaryImg,
+  } = useResolvedMediaUrl(rawPrimarySrc);
+
+  const { url: resolvedMobileSrc } = useResolvedMediaUrl(
+    viewport === 'auto' && mobileSrc && desktopSrc && mobileSrc !== desktopSrc ? mobileSrc : ''
+  );
+
+  const {
+    url: resolvedVideoSrc,
+    failed: videoResolveFailed,
+    fallbackFromFirestore: fallbackVideo,
+  } = useResolvedMediaUrl(slide.mediaType === 'video' ? videoSrcRaw : '');
 
   useEffect(() => {
     setFailedImage(false);
+    triedImageFallbackRef.current = false;
   }, [desktopSrc, mobileSrc, viewport]);
 
   useEffect(() => {
     setFailedVideo(false);
-  }, [slide.videoUrl]);
+    triedVideoFallbackRef.current = false;
+  }, [videoSrcRaw]);
 
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || slide.mediaType !== 'video' || !slide.videoUrl) return;
+    if (!el || slide.mediaType !== 'video' || !resolvedVideoSrc) return;
     el.defaultMuted = true;
     el.muted = true;
     el.playsInline = true;
@@ -115,16 +137,17 @@ export const HeroSlideMedia: React.FC<{
     } else {
       el.pause();
     }
-  }, [isActive, slide.mediaType, slide.videoUrl]);
+  }, [isActive, slide.mediaType, resolvedVideoSrc]);
 
   const focalClass = slide.focalPoint ? FOCAL_POINT_CLASS[slide.focalPoint] : null;
   const fitMode = slide.imageFit === 'contain' ? 'contain' : 'cover';
 
-  if (slide.mediaType === 'video' && slide.videoUrl && !failedVideo) {
+  if (slide.mediaType === 'video' && resolvedVideoSrc && !failedVideo && !videoResolveFailed) {
     return (
       <video
         ref={videoRef}
-        src={slide.videoUrl}
+        key={resolvedVideoSrc}
+        src={resolvedVideoSrc}
         poster={resolvedPrimarySrc || undefined}
         muted
         loop
@@ -136,7 +159,14 @@ export const HeroSlideMedia: React.FC<{
             videoRef.current?.play().catch(() => {});
           }
         }}
-        onError={() => setFailedVideo(true)}
+        onError={() => {
+          if (isUploadMediaUrl(videoSrcRaw) && !triedVideoFallbackRef.current) {
+            triedVideoFallbackRef.current = true;
+            fallbackVideo();
+            return;
+          }
+          setFailedVideo(true);
+        }}
         className={`absolute inset-0 w-full h-full ${
           fitMode === 'contain' ? 'object-contain bg-[#152F40]' : 'object-cover'
         } ${focalClass || 'object-center'}`}
@@ -144,11 +174,20 @@ export const HeroSlideMedia: React.FC<{
     );
   }
 
-  if (failedImage || !resolvedPrimarySrc) {
+  if (failedImage || primaryImgResolveFailed || !resolvedPrimarySrc) {
     return <div className="absolute inset-0 bg-[#152F40]" aria-hidden="true" />;
   }
 
-  const preset = ASSET_BY_URL.get(resolvedPrimarySrc);
+  const preset = ASSET_BY_URL.get(rawPrimarySrc);
+  const handleImgError = () => {
+    if (isUploadMediaUrl(rawPrimarySrc) && !triedImageFallbackRef.current) {
+      triedImageFallbackRef.current = true;
+      fallbackPrimaryImg();
+      return;
+    }
+    setFailedImage(true);
+  };
+
   if (preset?.isStore && !slide.focalPoint && slide.imageFit !== 'contain') {
     return (
       <div className="absolute inset-0 bg-[#152F40] overflow-hidden" aria-hidden="true">
@@ -157,7 +196,7 @@ export const HeroSlideMedia: React.FC<{
           alt={slide.title || preset.alt}
           width={939}
           height={1675}
-          onError={() => setFailedImage(true)}
+          onError={handleImgError}
           className="absolute inset-0 md:inset-auto md:right-[max(40px,calc((100vw-1240px)/2))] md:top-6 w-full md:w-[40%] h-full md:h-[calc(100%-48px)] object-cover md:object-contain object-[center_40%]"
         />
       </div>
@@ -178,15 +217,15 @@ export const HeroSlideMedia: React.FC<{
         aria-hidden={decorative ? true : undefined}
         width={2172}
         height={724}
-        onError={decorative ? undefined : () => setFailedImage(true)}
+        onError={decorative ? undefined : handleImgError}
         className={extraClassName}
       />
     );
 
-    if (viewport === 'auto' && mobileSrc && desktopSrc && mobileSrc !== desktopSrc) {
+    if (viewport === 'auto' && resolvedMobileSrc && desktopSrc && mobileSrc !== desktopSrc) {
       return (
         <picture>
-          <source media="(max-width: 767px)" srcSet={mobileSrc} />
+          <source media="(max-width: 767px)" srcSet={resolvedMobileSrc} />
           {imgEl}
         </picture>
       );

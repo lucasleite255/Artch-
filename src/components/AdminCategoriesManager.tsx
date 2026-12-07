@@ -25,6 +25,7 @@ import {
   isValidMediaUrl,
 } from '../lib/productValidation';
 import { uploadMediaFile } from '../lib/mediaUpload';
+import { ResolvedImage } from './ResolvedMedia';
 import { SiteAssetPicker } from './SiteAssetPicker';
 
 interface AdminCategoriesManagerProps {
@@ -660,7 +661,7 @@ export const AdminCategoriesManager: React.FC<AdminCategoriesManagerProps> = ({
                 Prévia na Home (4:5)
               </span>
               <div className="relative w-full aspect-[4/5] overflow-hidden bg-[#F5F6F5] border border-[#DCE2E5]">
-                <img
+                <ResolvedImage
                   src={
                     brokenPreviewUrl === previewCover && editingCategory
                       ? resolveCategoryCoverImage(
@@ -752,7 +753,7 @@ export const AdminCategoriesManager: React.FC<AdminCategoriesManagerProps> = ({
                 aria-label={`Ver categoria ${cat.name}`}
                 className="relative w-24 aspect-[4/5] shrink-0 bg-[#F5F6F5] border border-[#DCE2E5] overflow-hidden"
               >
-                <img
+                <ResolvedImage
                   src={
                     brokenCardUrls[effectiveCover]
                       ? resolveCategoryCoverImage({ ...cat, coverImage: '' }, products, categories)

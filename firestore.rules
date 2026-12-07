@@ -265,9 +265,9 @@ service cloud.firestore {
       data.filename is string &&
       data.filename.size() >= 5 &&
       data.filename.size() <= 96 &&
-      data.filename.matches('^[a-zA-Z0-9_\\-]+\\.(jpg|jpeg|png|webp|avif|mp4|webm|mov)$') &&
+      data.filename.matches('^[a-zA-Z0-9_\\-]+\\.(jpg|jpeg|png|webp|avif|mp4|webm|mov|m4v)$') &&
       (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['image', 'video'])) &&
-      (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 60)) &&
+      (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 85)) &&
       data.mimeType is string &&
       data.dataBase64 is string &&
       data.size is int &&
@@ -280,13 +280,13 @@ service cloud.firestore {
           data.size <= 680000 &&
           (!('chunkCount' in data) || data.chunkCount == 0)
         ) || (
-          data.mimeType in ['video/mp4', 'video/webm', 'video/quicktime'] &&
+          data.mimeType in ['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v'] &&
           data.dataBase64 == '' &&
           'chunkCount' in data &&
           data.chunkCount >= 1 &&
-          data.chunkCount <= 60 &&
+          data.chunkCount <= 85 &&
           data.size >= 1 &&
-          data.size <= 26214400
+          data.size <= 41943040
         )
       ) &&
       data.status == 'active' &&
@@ -319,7 +319,7 @@ service cloud.firestore {
       data.mediaId == mediaId &&
       data.index is int &&
       data.index >= 0 &&
-      data.index < 60 &&
+      data.index < 85 &&
       data.dataBase64 is string &&
       data.dataBase64.size() >= 4 &&
       data.dataBase64.size() <= 760000 &&

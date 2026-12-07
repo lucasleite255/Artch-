@@ -41,7 +41,9 @@ import {
   generateProductTitleFromImage,
   uploadMediaFile,
 } from '../lib/mediaUpload';
+import { isUploadMediaUrl, useResolvedMediaUrl } from '../lib/mediaResolver';
 import { GarmentVisual } from './GarmentVisual';
+import { ResolvedImage } from './ResolvedMedia';
 import { AdminCategoriesManager } from './AdminCategoriesManager';
 import { AdminFeaturedHighlightsManager } from './AdminFeaturedHighlightsManager';
 import { AdminHeroSlidesManager } from './AdminHeroSlidesManager';
@@ -118,8 +120,16 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [videoUrlInput, setVideoUrlInput] = useState('');
   const [videoInputError, setVideoInputError] = useState<string | null>(null);
   const [videoPreviewFailed, setVideoPreviewFailed] = useState(false);
+  const triedVideoPreviewFallbackRef = useRef(false);
   const [coverType, setCoverType] = useState<'image' | 'video'>('image');
   const [featuredOnHome, setFeaturedOnHome] = useState(true);
+
+  const {
+    url: resolvedPreviewVideoUrl,
+    resolving: resolvingPreviewVideo,
+    failed: previewVideoResolveFailed,
+    fallbackFromFirestore: fallbackPreviewVideo,
+  } = useResolvedMediaUrl(videoUrl);
 
   const [uploadingPhotos, setUploadingPhotos] = useState(false);
   const [uploadingVideo, setUploadingVideo] = useState(false);
@@ -215,6 +225,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 
   useEffect(() => {
     setVideoPreviewFailed(false);
+    triedVideoPreviewFallbackRef.current = false;
   }, [videoUrl]);
 
   useEffect(() => {
@@ -639,7 +650,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       setFormOpen(false);
       setEditingProduct(null);
       setConfirmRemoveId(null);
-      onNavigate('/admin/login/');
+      onNavigate('/login/');
     } finally {
       setAuthBusy(false);
     }
@@ -1556,7 +1567,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                             }`}
                           >
                           <div className="relative w-full aspect-[4/5] bg-[#F5F6F5] border border-[#DCE2E5] overflow-hidden">
-                            <img
+                            <ResolvedImage
                               src={imgUrl}
                               alt={`Foto ${index + 1}`}
                               className={`w-full h-full object-cover ${
@@ -1690,8 +1701,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         Vídeo do produto (opcional)
                       </span>
                       <span className="text-[11px] text-[#566773]">
-                        MP4, WebM ou MOV (até 25 MB). Salvo permanentemente e reproduzido como capa
-                        na vitrine.
+                        MP4, WebM, MOV ou M4V (até 40 MB). Salvo permanentemente no banco de dados
+                        e reproduzido como capa na vitrine.
                       </span>
                     </div>
 
@@ -1699,7 +1710,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                       <input
                         ref={videoFileInputRef}
                         type="file"
-                        accept="video/mp4,video/webm,video/quicktime"
+                        accept="video/mp4,video/webm,video/quicktime,video/x-m4v,.mp4,.webm,.mov,.m4v"
                         onChange={(e) => void handleVideoFileUpload(e)}
                         className="sr-only"
                       />
@@ -1730,25 +1741,40 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   {videoUrl && (
                     <div className="space-y-3 border border-[#DCE2E5] bg-[#F5F6F5] p-3">
                       <div className="w-full max-h-[260px] bg-[#0E2636] overflow-hidden">
-                        <video
-                          key={videoUrl}
-                          src={videoUrl}
-                          controls
-                          muted
-                          playsInline
-                          onLoadedData={() => setVideoPreviewFailed(false)}
-                          onError={() => setVideoPreviewFailed(true)}
-                          className="w-full max-h-[260px] object-contain mx-auto"
-                        />
+                        {resolvedPreviewVideoUrl && !previewVideoResolveFailed ? (
+                          <video
+                            key={resolvedPreviewVideoUrl}
+                            src={resolvedPreviewVideoUrl}
+                            controls
+                            muted
+                            playsInline
+                            onLoadedData={() => setVideoPreviewFailed(false)}
+                            onError={() => {
+                              if (
+                                isUploadMediaUrl(videoUrl) &&
+                                !triedVideoPreviewFallbackRef.current
+                              ) {
+                                triedVideoPreviewFallbackRef.current = true;
+                                fallbackPreviewVideo();
+                                return;
+                              }
+                              setVideoPreviewFailed(true);
+                            }}
+                            className="w-full max-h-[260px] object-contain mx-auto"
+                          />
+                        ) : resolvingPreviewVideo ? (
+                          <div className="h-[180px] flex items-center justify-center text-xs text-white/85">
+                            Carregando vídeo do banco de dados…
+                          </div>
+                        ) : null}
                       </div>
-                      {videoPreviewFailed && (
+                      {(videoPreviewFailed || previewVideoResolveFailed) && (
                         <p
                           role="alert"
                           className="text-[11px] text-[#8B2635] bg-white border border-[#8B2635]/40 px-3 py-2 leading-relaxed"
                         >
-                          Este vídeo antigo não está mais disponível no servidor. Clique em “Enviar
-                          vídeo do dispositivo” acima e salve a peça para gravá-lo de forma
-                          permanente.
+                          Este vídeo não pôde ser carregado. Clique em “Enviar vídeo do dispositivo”
+                          acima e salve a peça para gravá-lo de forma permanente no banco de dados.
                         </p>
                       )}
 
