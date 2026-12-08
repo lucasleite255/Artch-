@@ -1,4 +1,7 @@
-import { upload as uploadToVercelBlob } from '@vercel/blob/client';
+import {
+  upload as uploadToVercelBlob,
+  uploadPresigned as uploadPresignedToVercelBlob,
+} from '@vercel/blob/client';
 import {
   collection,
   doc,
@@ -318,7 +321,8 @@ async function uploadMediaDirectToFirestore(
 async function uploadMediaDirectToVercelBlob(
   payload: Blob,
   mimeType: string,
-  idToken: string
+  idToken: string,
+  blobMode: 'oidc' | 'token'
 ): Promise<UploadedMediaResult> {
   const normalizedMime = mimeType === 'image/jpg' ? 'image/jpeg' : mimeType;
   const isImage = normalizedMime in ALLOWED_IMAGE_EXT;
@@ -340,15 +344,20 @@ async function uploadMediaDirectToVercelBlob(
   const prefix = isVideo ? 'video' : 'foto';
   const filename = `${prefix}-${Date.now()}-${randomShortHex()}${ext}`;
 
-  const blob = await uploadToVercelBlob(`artche-media/${filename}`, payload, {
-    access: 'public',
+  const uploadOptions = {
+    access: 'public' as const,
     handleUploadUrl: '/api/media/blob-token',
     headers: {
       Authorization: `Bearer ${idToken}`,
     },
     contentType: normalizedMime,
     multipart: payload.size > 4 * 1024 * 1024,
-  });
+  };
+
+  const blob =
+    blobMode === 'oidc'
+      ? await uploadPresignedToVercelBlob(`artche-media/${filename}`, payload, uploadOptions)
+      : await uploadToVercelBlob(`artche-media/${filename}`, payload, uploadOptions);
 
   return {
     url: blob.url,
@@ -369,10 +378,15 @@ export async function uploadMediaFile(file: File | Blob, filename?: string): Pro
   const caps = await getBackendCapabilities();
 
   // Option 1 (Preferred): Upload directly to Vercel Blob CDN (supports images & videos up to 40 MB with 0 Firestore writes/reads)
-  if (caps.blobEnabled) {
+  if (caps.blobEnabled && caps.blobMode !== 'none') {
     try {
       const idToken = await user.getIdToken();
-      return await uploadMediaDirectToVercelBlob(prepared.payload, prepared.mimeType, idToken);
+      return await uploadMediaDirectToVercelBlob(
+        prepared.payload,
+        prepared.mimeType,
+        idToken,
+        caps.blobMode
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       // If the user failed auth/validation, surface immediately; only fall through on missing route in local Express dev

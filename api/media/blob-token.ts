@@ -1,8 +1,15 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { handleUpload, type HandleUploadBody } from '@vercel/blob/client';
+import { issueSignedToken } from '@vercel/blob';
+import {
+  handleUpload,
+  handleUploadPresigned,
+  type HandleUploadBody,
+  type HandleUploadPresignedBody,
+} from '@vercel/blob/client';
 import {
   ALLOWED_MEDIA_CONTENT_TYPES,
-  getVercelBlobToken,
+  getVercelBlobAuthOptions,
+  getVercelBlobConfig,
   verifyAdminToken,
 } from '../_lib/firebaseRest.js';
 
@@ -16,20 +23,67 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     return;
   }
 
-  const token = getVercelBlobToken();
-  if (!token) {
+  const blobCfg = getVercelBlobConfig();
+  if (!blobCfg.enabled) {
     res.status(503).json({
       error:
-        'Vercel Blob não está configurado ainda (adicione Storage > Blob no painel da Vercel).',
+        'Vercel Blob não está configurado ainda (conecte seu Blob Store no painel da Vercel).',
     });
     return;
   }
 
-  const body = req.body as HandleUploadBody;
+  const rawBody = req.body as { type?: string } | undefined;
+  const isPresignedFlow =
+    rawBody?.type === 'blob.generate-presigned-url' ||
+    (blobCfg.mode === 'oidc' && rawBody?.type === 'blob.upload-completed');
 
   try {
+    if (isPresignedFlow || blobCfg.mode === 'oidc') {
+      const body = req.body as HandleUploadPresignedBody;
+      const blobAuth = getVercelBlobAuthOptions(blobCfg);
+
+      const jsonResponse = await handleUploadPresigned({
+        body,
+        request: req,
+        webhookPublicKey: blobCfg.webhookPublicKey,
+        getSignedToken: async (pathname) => {
+          const authCheck = await verifyAdminToken(req.headers.authorization);
+          if (!authCheck.ok || !authCheck.uid) {
+            throw new Error(authCheck.reason || 'Permissão administrativa necessária.');
+          }
+
+          if (!SAFE_BLOB_PATH_PATTERN.test(pathname)) {
+            throw new Error('Nome de arquivo inválido para envio à CDN.');
+          }
+
+          const token = await issueSignedToken({
+            ...blobAuth,
+            pathname,
+            operations: ['put'],
+            allowedContentTypes: ALLOWED_MEDIA_CONTENT_TYPES,
+            maximumSizeInBytes: MAX_UPLOAD_BYTES,
+            validUntil: Date.now() + 10 * 60 * 1000,
+          });
+
+          return {
+            token,
+            urlOptions: {
+              allowedContentTypes: ALLOWED_MEDIA_CONTENT_TYPES,
+              maximumSizeInBytes: MAX_UPLOAD_BYTES,
+              addRandomSuffix: false,
+              cacheControlMaxAge: 31536000,
+            },
+          };
+        },
+      });
+
+      res.status(200).json(jsonResponse);
+      return;
+    }
+
+    const body = req.body as HandleUploadBody;
     const jsonResponse = await handleUpload({
-      token,
+      token: blobCfg.token,
       body,
       request: req,
       onBeforeGenerateToken: async (pathname) => {
@@ -46,6 +100,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           allowedContentTypes: ALLOWED_MEDIA_CONTENT_TYPES,
           maximumSizeInBytes: MAX_UPLOAD_BYTES,
           addRandomSuffix: false,
+          cacheControlMaxAge: 31536000,
           tokenPayload: JSON.stringify({
             uid: authCheck.uid,
           }),

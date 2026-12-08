@@ -8,7 +8,8 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { list as listVercelBlobs, put as putVercelBlob } from '@vercel/blob';
 import {
   fetchPublicCatalogFromFirestore,
-  getVercelBlobToken,
+  getVercelBlobAuthOptions,
+  getVercelBlobConfig,
   type PublicCatalogPayload,
 } from './api/_lib/firebaseRest.js';
 
@@ -964,11 +965,13 @@ async function startServer() {
   app.set('trust proxy', true);
 
   app.get('/api/health', (_req: Request, res: Response) => {
+    const blobCfg = getVercelBlobConfig();
     res.setHeader('Cache-Control', 'no-store');
     res.status(200).json({
       ok: true,
       uploads: true,
-      blobEnabled: Boolean(getVercelBlobToken()),
+      blobEnabled: blobCfg.enabled,
+      blobMode: blobCfg.mode,
       catalogCdn: true,
     });
   });
@@ -1104,14 +1107,14 @@ async function startServer() {
         const normalizedMime = rawContentType === 'image/jpg' ? 'image/jpeg' : rawContentType;
 
         // Option 1: Store media directly in Vercel Blob CDN (zero Firestore reads/writes) when configured
-        const blobToken = getVercelBlobToken();
-        if (blobToken) {
+        const blobCfg = getVercelBlobConfig();
+        if (blobCfg.enabled) {
           const uploaded = await putVercelBlob(`artche-media/${filename}`, body, {
             access: 'public',
             addRandomSuffix: false,
             contentType: normalizedMime,
             cacheControlMaxAge: 31536000,
-            token: blobToken,
+            ...getVercelBlobAuthOptions(blobCfg),
           });
           res.status(201).json({
             url: uploaded.url,
@@ -1223,13 +1226,13 @@ async function startServer() {
         }
       };
 
-      const libraryBlobToken = getVercelBlobToken();
-      if (libraryBlobToken) {
+      const libraryBlobCfg = getVercelBlobConfig();
+      if (libraryBlobCfg.enabled) {
         try {
           const blobListing = await listVercelBlobs({
             prefix: 'artche-media/',
             limit: 250,
-            token: libraryBlobToken,
+            ...getVercelBlobAuthOptions(libraryBlobCfg),
           });
           for (const blob of blobListing.blobs) {
             const filename = blob.pathname.replace(/^artche-media\//, '');

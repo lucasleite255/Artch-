@@ -3,7 +3,8 @@ import { list, put } from '@vercel/blob';
 import {
   fetchLegacyMediaFromFirestore,
   filenameToMediaId,
-  getVercelBlobToken,
+  getVercelBlobAuthOptions,
+  getVercelBlobConfig,
 } from './_lib/firebaseRest.js';
 
 const BLOB_PREFIX = 'artche-media/';
@@ -23,14 +24,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     return;
   }
 
-  const blobToken = getVercelBlobToken();
-  const blobEnabled = Boolean(blobToken);
+  const blobCfg = getVercelBlobConfig();
+  const blobAuth = getVercelBlobAuthOptions(blobCfg);
   const blobPath = `${BLOB_PREFIX}${filename}`;
 
   // 1. If Vercel Blob is enabled, serve directly from Vercel Blob CDN (zero Firestore reads!)
-  if (blobToken) {
+  if (blobCfg.enabled) {
     try {
-      const existing = await list({ prefix: blobPath, limit: 5, token: blobToken });
+      const existing = await list({ prefix: blobPath, limit: 5, ...blobAuth });
       const exactMatch = existing.blobs.find((b) => b.pathname === blobPath);
       if (exactMatch?.url) {
         res.setHeader('Cache-Control', IMMUTABLE_CDN_CACHE);
@@ -46,7 +47,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
   // 2. Fallback once to legacy Firestore mediaAssets; auto-migrate to Vercel Blob + cache 1 year on Vercel Edge CDN!
   const legacy = await fetchLegacyMediaFromFirestore(filename, {
-    maxDirectBytes: blobEnabled ? 40 * 1024 * 1024 : 4 * 1024 * 1024,
+    maxDirectBytes: blobCfg.enabled ? 40 * 1024 * 1024 : 4 * 1024 * 1024,
   });
 
   if (legacy.status === 'not_found') {
@@ -68,14 +69,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     return;
   }
 
-  if (blobToken) {
+  if (blobCfg.enabled) {
     try {
       const uploaded = await put(blobPath, legacy.buffer, {
         access: 'public',
         addRandomSuffix: false,
         contentType: legacy.mimeType,
         cacheControlMaxAge: 31536000,
-        token: blobToken,
+        ...blobAuth,
       });
       if (uploaded.url) {
         res.setHeader('Cache-Control', IMMUTABLE_CDN_CACHE);

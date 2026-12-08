@@ -203,6 +203,7 @@ export function registerUploadedBlobUrl(uploadUrl: string, blob: Blob): string {
 export interface BackendCapabilities {
   uploads: boolean;
   blobEnabled: boolean;
+  blobMode: 'oidc' | 'token' | 'none';
   catalogCdn: boolean;
 }
 
@@ -221,6 +222,7 @@ export async function getBackendCapabilities(): Promise<BackendCapabilities> {
     const fallback: BackendCapabilities = {
       uploads: false,
       blobEnabled: false,
+      blobMode: 'none',
       catalogCdn: false,
     };
     if (typeof window === 'undefined' || typeof fetch === 'undefined') {
@@ -248,11 +250,19 @@ export async function getBackendCapabilities(): Promise<BackendCapabilities> {
         ok?: boolean;
         uploads?: boolean;
         blobEnabled?: boolean;
+        blobMode?: string;
         catalogCdn?: boolean;
       } | null;
+      const blobEnabled = Boolean(data?.ok && data?.blobEnabled);
+      const blobMode: 'oidc' | 'token' | 'none' = !blobEnabled
+        ? 'none'
+        : data?.blobMode === 'oidc'
+          ? 'oidc'
+          : 'token';
       const caps: BackendCapabilities = {
         uploads: Boolean(data?.ok && data?.uploads),
-        blobEnabled: Boolean(data?.ok && data?.blobEnabled),
+        blobEnabled,
+        blobMode,
         catalogCdn: Boolean(data?.ok && data?.catalogCdn),
       };
       knownCapabilities = caps;

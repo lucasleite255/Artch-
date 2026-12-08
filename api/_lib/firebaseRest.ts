@@ -38,6 +38,14 @@ export const ALLOWED_MEDIA_CONTENT_TYPES = [
   'video/x-m4v',
 ];
 
+export interface VercelBlobConfig {
+  enabled: boolean;
+  mode: 'token' | 'oidc' | 'none';
+  token?: string;
+  storeId?: string;
+  webhookPublicKey?: string;
+}
+
 export function getVercelBlobToken(): string | undefined {
   const direct = process.env.BLOB_READ_WRITE_TOKEN?.trim();
   if (direct) return direct;
@@ -51,6 +59,59 @@ export function getVercelBlobToken(): string | undefined {
     }
   }
   return undefined;
+}
+
+export function getVercelBlobStoreId(): string | undefined {
+  const direct = process.env.BLOB_STORE_ID?.trim();
+  if (direct) return direct;
+  for (const [key, val] of Object.entries(process.env)) {
+    if (
+      key.endsWith('_BLOB_STORE_ID') &&
+      typeof val === 'string' &&
+      val.trim().startsWith('store_')
+    ) {
+      return val.trim();
+    }
+  }
+  return undefined;
+}
+
+export function getVercelBlobConfig(): VercelBlobConfig {
+  const webhookPublicKey = process.env.BLOB_WEBHOOK_PUBLIC_KEY?.trim() || undefined;
+  const storeId = getVercelBlobStoreId();
+  const token = getVercelBlobToken();
+
+  // Prefer OIDC mode when Vercel connected the store with BLOB_STORE_ID (modern Vercel Blob auth)
+  if (storeId && !token) {
+    return {
+      enabled: true,
+      mode: 'oidc',
+      storeId,
+      webhookPublicKey,
+    };
+  }
+  if (token) {
+    return {
+      enabled: true,
+      mode: 'token',
+      token,
+      storeId,
+      webhookPublicKey,
+    };
+  }
+  return { enabled: false, mode: 'none' };
+}
+
+export function getVercelBlobAuthOptions(
+  cfg: VercelBlobConfig
+): { token: string } | { storeId: string } | Record<string, never> {
+  if (cfg.mode === 'token' && cfg.token) {
+    return { token: cfg.token };
+  }
+  if (cfg.mode === 'oidc' && cfg.storeId) {
+    return { storeId: cfg.storeId };
+  }
+  return {};
 }
 
 let cachedConfig: FirebaseAppletConfig | null = null;
