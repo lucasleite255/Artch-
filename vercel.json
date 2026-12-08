@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/uploads/:filename",
-      "destination": "/api/uploads/:filename"
+      "destination": "/api/uploads?filename=:filename"
     },
     {
       "source": "/((?!api/|uploads/|assets/|favicon\\.ico|robots\\.txt|sitemap\\.xml).*)",
