@@ -3,6 +3,7 @@ import { list, put } from '@vercel/blob';
 import {
   fetchLegacyMediaFromFirestore,
   filenameToMediaId,
+  getVercelBlobToken,
 } from './_lib/firebaseRest.js';
 
 const BLOB_PREFIX = 'artche-media/';
@@ -22,13 +23,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     return;
   }
 
-  const blobEnabled = Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim());
+  const blobToken = getVercelBlobToken();
+  const blobEnabled = Boolean(blobToken);
   const blobPath = `${BLOB_PREFIX}${filename}`;
 
   // 1. If Vercel Blob is enabled, serve directly from Vercel Blob CDN (zero Firestore reads!)
-  if (blobEnabled) {
+  if (blobToken) {
     try {
-      const existing = await list({ prefix: blobPath, limit: 5 });
+      const existing = await list({ prefix: blobPath, limit: 5, token: blobToken });
       const exactMatch = existing.blobs.find((b) => b.pathname === blobPath);
       if (exactMatch?.url) {
         res.setHeader('Cache-Control', IMMUTABLE_CDN_CACHE);
@@ -66,13 +68,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     return;
   }
 
-  if (blobEnabled) {
+  if (blobToken) {
     try {
       const uploaded = await put(blobPath, legacy.buffer, {
         access: 'public',
         addRandomSuffix: false,
         contentType: legacy.mimeType,
         cacheControlMaxAge: 31536000,
+        token: blobToken,
       });
       if (uploaded.url) {
         res.setHeader('Cache-Control', IMMUTABLE_CDN_CACHE);

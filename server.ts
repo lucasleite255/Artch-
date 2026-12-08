@@ -8,6 +8,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { list as listVercelBlobs, put as putVercelBlob } from '@vercel/blob';
 import {
   fetchPublicCatalogFromFirestore,
+  getVercelBlobToken,
   type PublicCatalogPayload,
 } from './api/_lib/firebaseRest.js';
 
@@ -967,7 +968,7 @@ async function startServer() {
     res.status(200).json({
       ok: true,
       uploads: true,
-      blobEnabled: Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim()),
+      blobEnabled: Boolean(getVercelBlobToken()),
       catalogCdn: true,
     });
   });
@@ -1103,12 +1104,14 @@ async function startServer() {
         const normalizedMime = rawContentType === 'image/jpg' ? 'image/jpeg' : rawContentType;
 
         // Option 1: Store media directly in Vercel Blob CDN (zero Firestore reads/writes) when configured
-        if (process.env.BLOB_READ_WRITE_TOKEN?.trim()) {
+        const blobToken = getVercelBlobToken();
+        if (blobToken) {
           const uploaded = await putVercelBlob(`artche-media/${filename}`, body, {
             access: 'public',
             addRandomSuffix: false,
             contentType: normalizedMime,
             cacheControlMaxAge: 31536000,
+            token: blobToken,
           });
           res.status(201).json({
             url: uploaded.url,
@@ -1220,9 +1223,14 @@ async function startServer() {
         }
       };
 
-      if (process.env.BLOB_READ_WRITE_TOKEN?.trim()) {
+      const libraryBlobToken = getVercelBlobToken();
+      if (libraryBlobToken) {
         try {
-          const blobListing = await listVercelBlobs({ prefix: 'artche-media/', limit: 250 });
+          const blobListing = await listVercelBlobs({
+            prefix: 'artche-media/',
+            limit: 250,
+            token: libraryBlobToken,
+          });
           for (const blob of blobListing.blobs) {
             const filename = blob.pathname.replace(/^artche-media\//, '');
             if (!filename || filename.includes('/') || seenUrls.has(blob.url)) continue;

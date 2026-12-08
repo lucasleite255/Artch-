@@ -38,6 +38,21 @@ export const ALLOWED_MEDIA_CONTENT_TYPES = [
   'video/x-m4v',
 ];
 
+export function getVercelBlobToken(): string | undefined {
+  const direct = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  if (direct) return direct;
+  for (const [key, val] of Object.entries(process.env)) {
+    if (
+      key.endsWith('_READ_WRITE_TOKEN') &&
+      typeof val === 'string' &&
+      val.trim().startsWith('vercel_blob_rw_')
+    ) {
+      return val.trim();
+    }
+  }
+  return undefined;
+}
+
 let cachedConfig: FirebaseAppletConfig | null = null;
 
 export function getFirebaseConfig(): FirebaseAppletConfig {

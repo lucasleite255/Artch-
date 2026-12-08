@@ -1,6 +1,10 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { list } from '@vercel/blob';
-import { getFirestoreDocumentsBaseUrl, verifyAdminToken } from '../_lib/firebaseRest.js';
+import {
+  getFirestoreDocumentsBaseUrl,
+  getVercelBlobToken,
+  verifyAdminToken,
+} from '../_lib/firebaseRest.js';
 
 interface MediaLibraryItem {
   url: string;
@@ -28,11 +32,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     const seenFilenames = new Set<string>();
 
     // 1. List CDN media from Vercel Blob first (zero Firestore reads!)
-    if (process.env.BLOB_READ_WRITE_TOKEN?.trim()) {
+    const blobToken = getVercelBlobToken();
+    if (blobToken) {
       try {
         let cursor: string | undefined;
         for (let page = 0; page < 5; page++) {
-          const result = await list({ prefix: 'artche-media/', limit: 250, cursor });
+          const result = await list({ prefix: 'artche-media/', limit: 250, cursor, token: blobToken });
           for (const blob of result.blobs) {
             const filename = blob.pathname.replace(/^artche-media\//, '');
             if (!filename || filename.includes('/') || seenFilenames.has(filename)) continue;
