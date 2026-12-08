@@ -1,7 +1,11 @@
 {
   "rewrites": [
     {
-      "source": "/((?!assets/|favicon\\.ico|robots\\.txt|sitemap\\.xml).*)",
+      "source": "/uploads/:filename",
+      "destination": "/api/uploads/:filename"
+    },
+    {
+      "source": "/((?!api/|uploads/|assets/|favicon\\.ico|robots\\.txt|sitemap\\.xml).*)",
       "destination": "/index.html"
     }
   ]

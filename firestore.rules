@@ -477,7 +477,7 @@ service cloud.firestore {
 
     // Durable storefront media blobs (images + chunked video manifests): public get by ID; admin-only list/create/delete
     match /mediaAssets/{mediaId} {
-      allow get: if isValidId(mediaId) && resource.data.status == 'active';
+      allow get: if isValidId(mediaId) && (resource == null || resource.data.status == 'active');
       allow list: if isVerifiedUser() && resource.data.status == 'active' && isAdmin();
 
       allow create: if isVerifiedUser() &&
@@ -492,7 +492,7 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(mediaId) && isAdmin();
 
       match /chunks/{chunkId} {
-        allow get: if isValidId(mediaId) && isValidId(chunkId) && resource.data.status == 'active';
+        allow get: if isValidId(mediaId) && isValidId(chunkId) && (resource == null || resource.data.status == 'active');
         allow list: if false;
 
         allow create: if isVerifiedUser() &&

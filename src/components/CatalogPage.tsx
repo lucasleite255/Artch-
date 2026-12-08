@@ -39,7 +39,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
   onSelectProduct,
   onToggleBag,
 }) => {
-  const { categories, isAdmin } = useCatalog();
+  const { categories, isAdmin, catalogReady, syncError, refreshCatalog } = useCatalog();
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   const activeCategory = categories.find((c) => c.slug === categorySlug);
@@ -317,7 +317,22 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
             Gostou de uma peça? Clique em “Ver produto” para consultar tamanhos, cores e disponibilidade na Artchê pelo WhatsApp, ou adicione diretamente na sua mala.
           </p>
 
-          {visibleItems.length > 0 ? (
+          {!catalogReady ? (
+            <div
+              className="grid grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-7 md:gap-x-5 md:gap-y-8"
+              aria-busy="true"
+              aria-label="Carregando peças do catálogo"
+            >
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div key={`catalog-skeleton-${idx}`} className="flex flex-col animate-pulse">
+                  <div className="w-full aspect-[4/5] bg-[#F1F4F6] border border-[#DCE2E5]/70" />
+                  <div className="h-3 w-1/2 bg-[#EDF1F4] mt-3" />
+                  <div className="h-4 w-4/5 bg-[#E6ECF0] mt-2" />
+                  <div className="h-10 w-full bg-[#EDF1F4] mt-4" />
+                </div>
+              ))}
+            </div>
+          ) : visibleItems.length > 0 ? (
             <div className="grid grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-7 md:gap-x-5 md:gap-y-8">
               {visibleItems.map((product) => (
                 <ProductCard
@@ -329,6 +344,22 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                   onEditProduct={(id) => onNavigate(`/admin/?editar=${encodeURIComponent(id)}`)}
                 />
               ))}
+            </div>
+          ) : syncError && products.length === 0 ? (
+            <div className="bg-[#F5F6F5] py-14 px-6 text-center border border-[#DCE2E5]">
+              <h2 className="font-serif-display text-[30px] text-[#152F40]">
+                Catálogo temporariamente indisponível.
+              </h2>
+              <p className="text-[13px] text-[#566773] mt-2 mb-6 max-w-[460px] mx-auto">
+                {syncError}
+              </p>
+              <button
+                type="button"
+                onClick={() => void refreshCatalog()}
+                className="inline-flex items-center justify-center px-6 py-3 min-h-[46px] bg-[#152F40] text-white text-xs font-medium hover:bg-[#2E5267] transition-colors"
+              >
+                Tentar novamente
+              </button>
             </div>
           ) : (
             <div className="bg-[#F5F6F5] py-14 px-6 text-center border border-[#DCE2E5]">

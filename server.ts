@@ -5,6 +5,11 @@ import net from 'node:net';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { list as listVercelBlobs, put as putVercelBlob } from '@vercel/blob';
+import {
+  fetchPublicCatalogFromFirestore,
+  type PublicCatalogPayload,
+} from './api/_lib/firebaseRest.js';
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -250,15 +255,84 @@ async function persistVideoToFirestore(params: {
   return { ok: true };
 }
 
-const restoringUploads = new Map<string, Promise<string | null>>();
+type RestoreMediaResult =
+  | { status: 'ok'; path: string }
+  | { status: 'not_found' }
+  | { status: 'transient_error' };
 
-async function restoreMediaFileFromFirestore(filename: string): Promise<string | null> {
+const restoringUploads = new Map<string, Promise<RestoreMediaResult>>();
+const missingMediaCache = new Map<string, number>();
+const MISSING_MEDIA_TTL_MS = 10 * 60 * 1000;
+const MAX_CONCURRENT_RESTORES = 3;
+let activeRestores = 0;
+const restoreQueue: Array<() => void> = [];
+let serverDailyQuotaCooldownUntil = 0;
+
+async function runWithRestoreQueue<T>(task: () => Promise<T>): Promise<T> {
+  if (activeRestores >= MAX_CONCURRENT_RESTORES) {
+    await new Promise<void>((resolve) => {
+      restoreQueue.push(resolve);
+    });
+  }
+  activeRestores += 1;
+  try {
+    return await task();
+  } finally {
+    activeRestores -= 1;
+    const next = restoreQueue.shift();
+    if (next) next();
+  }
+}
+
+async function fetchFirestoreDocWithBackoff(url: string): Promise<{
+  status: number;
+  json?: unknown;
+  isDailyQuota?: boolean;
+}> {
+  const delays = [400, 1000, 2200];
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
+    const res = await fetch(url);
+    if (res.ok) {
+      return { status: res.status, json: await res.json() };
+    }
+    if (res.status === 404 || res.status === 403) {
+      return { status: res.status };
+    }
+    if (res.status === 429 || res.status === 503) {
+      const bodyText = await res.text().catch(() => '');
+      if (bodyText.includes('Free daily read units')) {
+        serverDailyQuotaCooldownUntil = Date.now() + 30 * 1000;
+        return { status: 429, isDailyQuota: true };
+      }
+      if (attempt < delays.length) {
+        await new Promise((r) => setTimeout(r, delays[attempt]));
+        continue;
+      }
+      return { status: res.status };
+    }
+    return { status: res.status };
+  }
+  return { status: 503 };
+}
+
+async function restoreMediaFileFromFirestoreDetailed(
+  filename: string
+): Promise<RestoreMediaResult> {
   const mediaId = filenameToMediaId(filename);
-  if (!mediaId) return null;
+  if (!mediaId) return { status: 'not_found' };
 
   const targetPath = path.join(UPLOADS_DIR, filename);
   if (fs.existsSync(targetPath)) {
-    return targetPath;
+    return { status: 'ok', path: targetPath };
+  }
+
+  const cachedMissingAt = missingMediaCache.get(filename);
+  if (cachedMissingAt && Date.now() - cachedMissingAt < MISSING_MEDIA_TTL_MS) {
+    return { status: 'not_found' };
+  }
+
+  if (Date.now() < serverDailyQuotaCooldownUntil) {
+    return { status: 'transient_error' };
   }
 
   const existingPromise = restoringUploads.get(filename);
@@ -266,7 +340,14 @@ async function restoreMediaFileFromFirestore(filename: string): Promise<string |
     return existingPromise;
   }
 
-  const restorePromise = (async (): Promise<string | null> => {
+  const restorePromise = runWithRestoreQueue(async (): Promise<RestoreMediaResult> => {
+    if (fs.existsSync(targetPath)) {
+      return { status: 'ok', path: targetPath };
+    }
+    if (Date.now() < serverDailyQuotaCooldownUntil) {
+      return { status: 'transient_error' };
+    }
+
     const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
       firebaseConfig.projectId
     )}/databases/${encodeURIComponent(
@@ -274,9 +355,16 @@ async function restoreMediaFileFromFirestore(filename: string): Promise<string |
     )}/documents/mediaAssets/${encodeURIComponent(mediaId)}`;
 
     try {
-      const res = await fetch(baseUrl);
-      if (!res.ok) return null;
-      const data = (await res.json()) as {
+      const docResult = await fetchFirestoreDocWithBackoff(baseUrl);
+      if (docResult.status === 404 || docResult.status === 403) {
+        missingMediaCache.set(filename, Date.now());
+        return { status: 'not_found' };
+      }
+      if (docResult.status !== 200 || !docResult.json) {
+        return { status: 'transient_error' };
+      }
+
+      const data = docResult.json as {
         fields?: {
           status?: { stringValue?: string };
           mimeType?: { stringValue?: string };
@@ -286,7 +374,8 @@ async function restoreMediaFileFromFirestore(filename: string): Promise<string |
       };
       const f = data.fields;
       if (!f || f.status?.stringValue !== 'active') {
-        return null;
+        missingMediaCache.set(filename, Date.now());
+        return { status: 'not_found' };
       }
 
       const chunkCount = Number(f.chunkCount?.integerValue || '0');
@@ -294,7 +383,7 @@ async function restoreMediaFileFromFirestore(filename: string): Promise<string |
 
       if (chunkCount > 0) {
         const buffers: Buffer[] = new Array(chunkCount);
-        const FETCH_BATCH = 8;
+        const FETCH_BATCH = 4;
         for (let start = 0; start < chunkCount; start += FETCH_BATCH) {
           const indices: number[] = [];
           for (let i = start; i < Math.min(start + FETCH_BATCH, chunkCount); i++) {
@@ -302,9 +391,14 @@ async function restoreMediaFileFromFirestore(filename: string): Promise<string |
           }
           const fetched = await Promise.all(
             indices.map(async (idx) => {
-              const chunkRes = await fetch(`${baseUrl}/chunks/c${idx}`);
-              if (!chunkRes.ok) return null;
-              const chunkData = (await chunkRes.json()) as {
+              const chunkResult = await fetchFirestoreDocWithBackoff(`${baseUrl}/chunks/c${idx}`);
+              if (chunkResult.status === 404 || chunkResult.status === 403) {
+                return { status: 'not_found' as const };
+              }
+              if (chunkResult.status !== 200 || !chunkResult.json) {
+                return { status: 'transient_error' as const };
+              }
+              const chunkData = chunkResult.json as {
                 fields?: {
                   status?: { stringValue?: string };
                   dataBase64?: { stringValue?: string };
@@ -312,40 +406,51 @@ async function restoreMediaFileFromFirestore(filename: string): Promise<string |
               };
               const cf = chunkData.fields;
               if (!cf || cf.status?.stringValue !== 'active' || !cf.dataBase64?.stringValue) {
-                return null;
+                return { status: 'not_found' as const };
               }
-              return Buffer.from(cf.dataBase64.stringValue, 'base64');
+              return { status: 'ok' as const, buf: Buffer.from(cf.dataBase64.stringValue, 'base64') };
             })
           );
           for (let j = 0; j < indices.length; j++) {
-            const buf = fetched[j];
-            if (!buf) return null;
-            buffers[indices[j]] = buf;
+            const item = fetched[j];
+            if (item.status !== 'ok') {
+              return { status: item.status };
+            }
+            buffers[indices[j]] = item.buf;
           }
         }
         finalBuffer = Buffer.concat(buffers);
       } else if (f.dataBase64?.stringValue) {
         finalBuffer = Buffer.from(f.dataBase64.stringValue, 'base64');
       } else {
-        return null;
+        missingMediaCache.set(filename, Date.now());
+        return { status: 'not_found' };
       }
 
-      if (finalBuffer.length === 0) return null;
+      if (finalBuffer.length === 0) {
+        return { status: 'not_found' };
+      }
 
       const tmpPath = `${targetPath}.tmp-${crypto.randomUUID().slice(0, 8)}`;
       await fs.promises.writeFile(tmpPath, finalBuffer);
       await fs.promises.rename(tmpPath, targetPath);
-      return targetPath;
+      missingMediaCache.delete(filename);
+      return { status: 'ok', path: targetPath };
     } catch (err) {
       console.error('Failed to restore media from Firestore:', filename, err);
-      return null;
+      return { status: 'transient_error' };
     }
-  })().finally(() => {
+  }).finally(() => {
     restoringUploads.delete(filename);
   });
 
   restoringUploads.set(filename, restorePromise);
   return restorePromise;
+}
+
+async function restoreMediaFileFromFirestore(filename: string): Promise<string | null> {
+  const result = await restoreMediaFileFromFirestoreDetailed(filename);
+  return result.status === 'ok' ? result.path : null;
 }
 
 async function listFirestoreMediaAssets(
@@ -858,13 +963,58 @@ async function startServer() {
   app.set('trust proxy', true);
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.status(200).json({ ok: true, uploads: true });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({
+      ok: true,
+      uploads: true,
+      blobEnabled: Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim()),
+      catalogCdn: true,
+    });
+  });
+
+  let cachedServerCatalog: PublicCatalogPayload | null = null;
+  let cachedServerCatalogAt = 0;
+  const SERVER_CATALOG_FRESH_MS = 60 * 1000;
+  const CATALOG_CDN_HEADER = 'public, max-age=60, s-maxage=300, stale-while-revalidate=86400';
+
+  app.get('/api/catalog', async (_req: Request, res: Response) => {
+    if (cachedServerCatalog && Date.now() - cachedServerCatalogAt < SERVER_CATALOG_FRESH_MS) {
+      res.setHeader('Cache-Control', CATALOG_CDN_HEADER);
+      res.status(200).json(cachedServerCatalog);
+      return;
+    }
+
+    const result = await fetchPublicCatalogFromFirestore();
+    if (result.ok) {
+      cachedServerCatalog = result.payload;
+      cachedServerCatalogAt = Date.now();
+      res.setHeader('Cache-Control', CATALOG_CDN_HEADER);
+      res.status(200).json(result.payload);
+      return;
+    }
+
+    if (cachedServerCatalog) {
+      res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=120, stale-while-revalidate=86400');
+      res.setHeader('X-Catalog-Stale', '1');
+      res.status(200).json(cachedServerCatalog);
+      return;
+    }
+
+    const isQuota = result.status === 429 || result.message.includes('Quota exceeded');
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(isQuota ? 429 : 503).json({
+      error: isQuota
+        ? 'Cota diária do banco de dados excedida.'
+        : 'Não foi possível carregar o catálogo no momento.',
+      quotaExceeded: isQuota,
+    });
   });
 
   app.use(
     '/uploads',
     express.static(UPLOADS_DIR, {
-      maxAge: '7d',
+      maxAge: '365d',
+      immutable: true,
       acceptRanges: true,
       setHeaders: (res, filePath) => {
         const lower = filePath.toLowerCase();
@@ -876,15 +1026,20 @@ async function startServer() {
   );
   app.get('/uploads/:filename', async (req: Request, res: Response) => {
     const filename = String(req.params.filename || '').trim();
-    const restoredPath = await restoreMediaFileFromFirestore(filename);
-    if (!restoredPath) {
+    const restored = await restoreMediaFileFromFirestoreDetailed(filename);
+    if (restored.status === 'transient_error') {
+      res.status(503).set('Retry-After', '5').end();
+      return;
+    }
+    if (restored.status !== 'ok') {
       res.status(404).end();
       return;
     }
 
     const lower = filename.toLowerCase();
-    res.sendFile(restoredPath, {
-      maxAge: '7d',
+    res.sendFile(restored.path, {
+      maxAge: '365d',
+      immutable: true,
       acceptRanges: true,
       headers:
         lower.endsWith('.mov') || lower.endsWith('.m4v')
@@ -945,6 +1100,25 @@ async function startServer() {
           : ALLOWED_VIDEO_MIMES[rawContentType];
         const prefix = isVideo ? 'video' : 'foto';
         const filename = `${prefix}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}${ext}`;
+        const normalizedMime = rawContentType === 'image/jpg' ? 'image/jpeg' : rawContentType;
+
+        // Option 1: Store media directly in Vercel Blob CDN (zero Firestore reads/writes) when configured
+        if (process.env.BLOB_READ_WRITE_TOKEN?.trim()) {
+          const uploaded = await putVercelBlob(`artche-media/${filename}`, body, {
+            access: 'public',
+            addRandomSuffix: false,
+            contentType: normalizedMime,
+            cacheControlMaxAge: 31536000,
+          });
+          res.status(201).json({
+            url: uploaded.url,
+            mediaType: isVideo ? 'video' : 'image',
+            mimeType: normalizedMime,
+            size: body.length,
+          });
+          return;
+        }
+
         const targetPath = path.join(UPLOADS_DIR, filename);
 
         if (isImage) {
@@ -982,7 +1156,7 @@ async function startServer() {
         res.status(201).json({
           url: `/uploads/${filename}`,
           mediaType: isVideo ? 'video' : 'image',
-          mimeType: rawContentType === 'image/jpg' ? 'image/jpeg' : rawContentType,
+          mimeType: normalizedMime,
           size: body.length,
         });
       } catch (err) {
@@ -1045,6 +1219,27 @@ async function startServer() {
           }
         }
       };
+
+      if (process.env.BLOB_READ_WRITE_TOKEN?.trim()) {
+        try {
+          const blobListing = await listVercelBlobs({ prefix: 'artche-media/', limit: 250 });
+          for (const blob of blobListing.blobs) {
+            const filename = blob.pathname.replace(/^artche-media\//, '');
+            if (!filename || filename.includes('/') || seenUrls.has(blob.url)) continue;
+            seenUrls.add(blob.url);
+            const isVid = /\.(mp4|webm|mov|m4v)$/i.test(filename);
+            items.push({
+              url: blob.url,
+              filename,
+              folder: 'cdn',
+              mediaType: isVid ? 'video' : 'image',
+              mtimeMs: blob.uploadedAt ? new Date(blob.uploadedAt).getTime() : 0,
+            });
+          }
+        } catch (err) {
+          console.error('Vercel Blob list error in Express:', err);
+        }
+      }
 
       await scanDir(UPLOADS_DIR, '/uploads', 'uploads');
 

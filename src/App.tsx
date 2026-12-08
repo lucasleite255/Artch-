@@ -91,7 +91,7 @@ function AppContent() {
   const route = useMemo(() => parseLocation(urlState), [urlState]);
 
   useEffect(() => {
-    if (loading) return;
+    if (loading || products.length === 0) return;
     setBag((prev) => {
       const liveById = new Map(products.map((p) => [p.id, p]));
       let changed = false;

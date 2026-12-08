@@ -662,17 +662,19 @@ export const AdminCategoriesManager: React.FC<AdminCategoriesManagerProps> = ({
               </span>
               <div className="relative w-full aspect-[4/5] overflow-hidden bg-[#F5F6F5] border border-[#DCE2E5]">
                 <ResolvedImage
-                  src={
-                    brokenPreviewUrl === previewCover && editingCategory
+                  src={previewCover}
+                  fallbackSrcs={[
+                    editingCategory
                       ? resolveCategoryCoverImage(
                           { ...editingCategory, coverImage: '' },
                           products,
                           categories
                         )
-                      : previewCover
-                  }
+                      : '/assets/categories/feminino-artche.png',
+                    '/assets/categories/feminino-artche.png',
+                  ]}
                   alt={name || 'Prévia'}
-                  onError={() => setBrokenPreviewUrl(previewCover)}
+                  onPrimaryError={() => setBrokenPreviewUrl(previewCover)}
                   className="w-full h-full object-cover object-[center_20%]"
                 />
                 <div
@@ -754,13 +756,13 @@ export const AdminCategoriesManager: React.FC<AdminCategoriesManagerProps> = ({
                 className="relative w-24 aspect-[4/5] shrink-0 bg-[#F5F6F5] border border-[#DCE2E5] overflow-hidden"
               >
                 <ResolvedImage
-                  src={
-                    brokenCardUrls[effectiveCover]
-                      ? resolveCategoryCoverImage({ ...cat, coverImage: '' }, products, categories)
-                      : effectiveCover
-                  }
+                  src={effectiveCover}
+                  fallbackSrcs={[
+                    resolveCategoryCoverImage({ ...cat, coverImage: '' }, products, categories),
+                    '/assets/categories/feminino-artche.png',
+                  ]}
                   alt={cat.name}
-                  onError={() =>
+                  onPrimaryError={() =>
                     setBrokenCardUrls((prev) =>
                       prev[effectiveCover] ? prev : { ...prev, [effectiveCover]: true }
                     )

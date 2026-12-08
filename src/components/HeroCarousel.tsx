@@ -8,7 +8,7 @@ interface HeroCarouselProps {
 }
 
 export const HeroCarousel: React.FC<HeroCarouselProps> = ({ onNavigate }) => {
-  const { activeHeroSlides } = useCatalog();
+  const { activeHeroSlides, catalogReady } = useCatalog();
   const slides = activeHeroSlides;
   const [current, setCurrent] = useState(0);
   const [prefersReducedMotion] = useState(() =>
@@ -40,6 +40,24 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({ onNavigate }) => {
     }, 6500);
     return () => window.clearInterval(timer);
   }, [prefersReducedMotion, hovered, slides.length, safeIndex]);
+
+  if (!catalogReady) {
+    return (
+      <section
+        className="relative isolate bg-[#152F40] overflow-hidden min-h-[420px] md:h-[clamp(480px,36vw,600px)]"
+        aria-label="Carregando coleções Artchê"
+        aria-busy="true"
+      >
+        <div className="max-w-[1320px] mx-auto px-5 md:px-10 h-full flex items-center py-16">
+          <div className="w-full max-w-[460px] space-y-4 animate-pulse">
+            <div className="h-12 w-4/5 bg-white/15" />
+            <div className="h-4 w-3/4 bg-white/10" />
+            <div className="h-12 w-44 bg-white/20 mt-6" />
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   if (slides.length === 0) {
     return null;

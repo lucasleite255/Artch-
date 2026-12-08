@@ -1,3 +1,4 @@
+import { upload as uploadToVercelBlob } from '@vercel/blob/client';
 import {
   collection,
   doc,
@@ -11,6 +12,7 @@ import {
 import { auth, db } from './firebase';
 import {
   filenameToMediaId,
+  getBackendCapabilities,
   hasExpressMediaBackend,
   registerUploadedBlobUrl,
 } from './mediaResolver';
@@ -313,6 +315,49 @@ async function uploadMediaDirectToFirestore(
   };
 }
 
+async function uploadMediaDirectToVercelBlob(
+  payload: Blob,
+  mimeType: string,
+  idToken: string
+): Promise<UploadedMediaResult> {
+  const normalizedMime = mimeType === 'image/jpg' ? 'image/jpeg' : mimeType;
+  const isImage = normalizedMime in ALLOWED_IMAGE_EXT;
+  const isVideo = normalizedMime in ALLOWED_VIDEO_EXT;
+
+  if (!isImage && !isVideo) {
+    throw new Error(
+      'Formato não suportado. Use imagens (JPG, PNG, WebP, AVIF) ou vídeos (MP4, WebM, MOV, M4V).'
+    );
+  }
+  if (payload.size <= 0) {
+    throw new Error('Arquivo vazio ou inválido.');
+  }
+  if (isVideo && payload.size > MAX_VIDEO_BYTES) {
+    throw new Error('O vídeo excede o limite de 40 MB. Envie um vídeo MP4 de até 40 MB.');
+  }
+
+  const ext = isImage ? ALLOWED_IMAGE_EXT[normalizedMime] : ALLOWED_VIDEO_EXT[normalizedMime];
+  const prefix = isVideo ? 'video' : 'foto';
+  const filename = `${prefix}-${Date.now()}-${randomShortHex()}${ext}`;
+
+  const blob = await uploadToVercelBlob(`artche-media/${filename}`, payload, {
+    access: 'public',
+    handleUploadUrl: '/api/media/blob-token',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+    contentType: normalizedMime,
+    multipart: payload.size > 4 * 1024 * 1024,
+  });
+
+  return {
+    url: blob.url,
+    mediaType: isVideo ? 'video' : 'image',
+    mimeType: normalizedMime,
+    size: payload.size,
+  };
+}
+
 export async function uploadMediaFile(file: File | Blob, filename?: string): Promise<UploadedMediaResult> {
   const user = auth.currentUser;
   if (!user) {
@@ -321,9 +366,24 @@ export async function uploadMediaFile(file: File | Blob, filename?: string): Pro
 
   const initialName = filename || (file instanceof File ? file.name : 'arquivo.jpg');
   const prepared = await prepareMediaForUpload(file, initialName);
+  const caps = await getBackendCapabilities();
 
-  const expressAvailable = await hasExpressMediaBackend();
-  if (expressAvailable) {
+  // Option 1 (Preferred): Upload directly to Vercel Blob CDN (supports images & videos up to 40 MB with 0 Firestore writes/reads)
+  if (caps.blobEnabled) {
+    try {
+      const idToken = await user.getIdToken();
+      return await uploadMediaDirectToVercelBlob(prepared.payload, prepared.mimeType, idToken);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      // If the user failed auth/validation, surface immediately; only fall through on missing route in local Express dev
+      if (msg && !/404|405|Failed to fetch|NetworkError/i.test(msg)) {
+        throw err;
+      }
+    }
+  }
+
+  // Fallback 2: Express /api/media/upload backend (which also writes to Vercel Blob if BLOB_READ_WRITE_TOKEN is set on Express)
+  if (caps.uploads) {
     try {
       const idToken = await user.getIdToken();
       const response = await fetch('/api/media/upload', {
@@ -343,7 +403,9 @@ export async function uploadMediaFile(file: File | Blob, filename?: string): Pro
         };
 
         if (response.ok && data.url) {
-          registerUploadedBlobUrl(data.url, prepared.payload);
+          if (data.url.startsWith('/uploads/')) {
+            registerUploadedBlobUrl(data.url, prepared.payload);
+          }
           return {
             url: data.url,
             mediaType: data.mediaType === 'video' ? 'video' : 'image',

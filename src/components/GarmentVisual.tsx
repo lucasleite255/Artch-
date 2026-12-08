@@ -18,10 +18,25 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
   showVideoControls = false,
   className = '',
 }) => {
-  const src =
-    angleIndex === 0 && product.cover
-      ? product.cover
-      : product.images[angleIndex] || product.cover || product.images[0] || '';
+  const imageCandidates = React.useMemo(() => {
+    const rawList =
+      angleIndex === 0
+        ? [product.cover, ...product.images]
+        : [product.images[angleIndex], product.cover, ...product.images];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const item of rawList) {
+      const clean = (item || '').trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      result.push(clean);
+    }
+    return result;
+  }, [product.cover, product.images, angleIndex]);
+
+  const candidatesKey = imageCandidates.join('|');
+  const [candidateIndex, setCandidateIndex] = useState(0);
+  const src = imageCandidates[candidateIndex] || '';
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const triedImageFallbackRef = useRef(false);
@@ -29,6 +44,12 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
   const [failed, setFailed] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
+
+  useEffect(() => {
+    setCandidateIndex(0);
+    setFailed(false);
+    triedImageFallbackRef.current = false;
+  }, [candidatesKey]);
 
   useEffect(() => {
     setFailed(false);
@@ -55,6 +76,12 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
     failed: imageResolveFailed,
     fallbackFromFirestore: fallbackImage,
   } = useResolvedMediaUrl(src);
+
+  useEffect(() => {
+    if (imageResolveFailed && candidateIndex + 1 < imageCandidates.length) {
+      setCandidateIndex((prev) => prev + 1);
+    }
+  }, [imageResolveFailed, candidateIndex, imageCandidates.length]);
 
   const {
     url: resolvedVideoUrl,
@@ -200,7 +227,12 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
   const isCustomOrUploaded = src.startsWith('https://') || src.startsWith('/uploads/');
 
   if (resolvingImage && src && !failed && !imageResolveFailed) {
-    return <div className={`w-full h-full bg-[#F5F6F5] ${className}`} aria-label={product.name} />;
+    return (
+      <div
+        className={`w-full h-full bg-[#F1F4F6] animate-pulse ${className}`}
+        aria-label={product.name}
+      />
+    );
   }
 
   if (!failed && !imageResolveFailed && resolvedImageUrl) {
@@ -215,6 +247,10 @@ export const GarmentVisual: React.FC<GarmentVisualProps> = ({
           if (isUploadMediaUrl(src) && !triedImageFallbackRef.current) {
             triedImageFallbackRef.current = true;
             fallbackImage();
+            return;
+          }
+          if (candidateIndex + 1 < imageCandidates.length) {
+            setCandidateIndex((prev) => prev + 1);
             return;
           }
           setFailed(true);

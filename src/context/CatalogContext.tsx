@@ -1,10 +1,11 @@
-import React, { createContext, useContext, useEffect, useMemo, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -12,6 +13,8 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type QuerySnapshot,
+  type DocumentData,
 } from 'firebase/firestore';
 import { Category, HeroSlide, Product, RemovedProductRecord } from '../types/catalog';
 import {
@@ -28,6 +31,7 @@ import {
   firebaseProjectId,
   firestoreDatabaseId,
   handleFirestoreError,
+  logFirestoreError,
   refreshCurrentUser,
   sendPasswordReset,
   sendVerificationEmail,
@@ -52,6 +56,213 @@ const BASE_PRODUCT_IDS = new Set(BASE_PRODUCTS.map((p) => p.id));
 const BASE_CATEGORY_SLUGS = new Set(BASE_CATEGORIES.map((c) => c.slug));
 const BASE_HERO_SLIDE_IDS = new Set(DEFAULT_HERO_SLIDES.map((s) => s.id));
 
+const CATALOG_CACHE_KEY = 'artche_catalog_snapshot_v2';
+const PUBLIC_CACHE_TTL_MS = 60 * 1000;
+
+interface CachedCatalogSnapshot {
+  products: Product[];
+  categories: Category[];
+  heroSlides: HeroSlide[];
+  removedRecords: RemovedProductRecord[];
+  savedAt: number;
+}
+
+function serializeTimestamp(ts: unknown): { seconds: number } | undefined {
+  if (ts && typeof ts === 'object' && 'seconds' in ts) {
+    const sec = (ts as { seconds?: unknown }).seconds;
+    if (typeof sec === 'number' && Number.isFinite(sec)) {
+      return { seconds: sec };
+    }
+  }
+  return undefined;
+}
+
+function readCatalogCache(): CachedCatalogSnapshot | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(CATALOG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedCatalogSnapshot>;
+    if (
+      !parsed ||
+      !Array.isArray(parsed.products) ||
+      !Array.isArray(parsed.removedRecords) ||
+      !Array.isArray(parsed.categories) ||
+      !Array.isArray(parsed.heroSlides) ||
+      typeof parsed.savedAt !== 'number'
+    ) {
+      return null;
+    }
+    return {
+      products: parsed.products,
+      categories: parsed.categories,
+      heroSlides: parsed.heroSlides,
+      removedRecords: parsed.removedRecords,
+      savedAt: parsed.savedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCatalogCache(snapshot: CachedCatalogSnapshot): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const compact: CachedCatalogSnapshot = {
+      products: snapshot.products.map((p) => ({
+        ...p,
+        createdAt: serializeTimestamp(p.createdAt),
+        updatedAt: serializeTimestamp(p.updatedAt),
+      })),
+      categories: snapshot.categories.map((c) => ({
+        ...c,
+        createdAt: serializeTimestamp(c.createdAt),
+        updatedAt: serializeTimestamp(c.updatedAt),
+      })),
+      heroSlides: snapshot.heroSlides.map((s) => ({
+        ...s,
+        createdAt: serializeTimestamp(s.createdAt),
+        updatedAt: serializeTimestamp(s.updatedAt),
+      })),
+      removedRecords: snapshot.removedRecords.map((r) => ({
+        ...r,
+        removedAt: serializeTimestamp(r.removedAt),
+      })),
+      savedAt: snapshot.savedAt,
+    };
+    window.localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify(compact));
+  } catch {
+    // Ignore localStorage quota or privacy mode errors
+  }
+}
+
+function mapProductsSnapshot(snapshot: QuerySnapshot<DocumentData>): Product[] {
+  const items: Product[] = snapshot.docs.map((d) => {
+    const data = d.data();
+    const videoUrl =
+      typeof data.videoUrl === 'string' && data.videoUrl.trim()
+        ? data.videoUrl.trim()
+        : undefined;
+    const coverType = data.coverType === 'video' && videoUrl ? 'video' : 'image';
+    const featuredOnHome =
+      typeof data.featuredOnHome === 'boolean' ? data.featuredOnHome : undefined;
+    const featuredOrder =
+      typeof data.featuredOrder === 'number' && Number.isFinite(data.featuredOrder)
+        ? data.featuredOrder
+        : undefined;
+    return {
+      id: typeof data.id === 'string' ? data.id : d.id,
+      name: String(data.name || ''),
+      brand: String(data.brand || ''),
+      categories: Array.isArray(data.categories) ? data.categories.map(String) : [],
+      images: Array.isArray(data.images) ? data.images.map(String) : [],
+      cover: typeof data.cover === 'string' ? data.cover : undefined,
+      videoUrl,
+      coverType,
+      featuredOnHome,
+      featuredOrder,
+      variants: Array.isArray(data.variants) ? data.variants.map(String) : [],
+      catalogSource:
+        typeof data.catalogSource === 'string' ? data.catalogSource : 'admin-dashboard',
+      status: 'active',
+      createdAt: data.createdAt,
+      updatedAt: data.updatedAt,
+      createdBy: typeof data.createdBy === 'string' ? data.createdBy : undefined,
+    };
+  });
+
+  items.sort((a, b) => {
+    const aSec =
+      a.createdAt && typeof (a.createdAt as { seconds?: number }).seconds === 'number'
+        ? (a.createdAt as { seconds: number }).seconds
+        : 0;
+    const bSec =
+      b.createdAt && typeof (b.createdAt as { seconds?: number }).seconds === 'number'
+        ? (b.createdAt as { seconds: number }).seconds
+        : 0;
+    return bSec - aSec;
+  });
+
+  return items;
+}
+
+function mapRemovedSnapshot(snapshot: QuerySnapshot<DocumentData>): RemovedProductRecord[] {
+  return snapshot.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: typeof data.id === 'string' ? data.id : d.id,
+      name: String(data.name || d.id),
+      status: data.status === 'purged' ? 'purged' : 'removed',
+      removedAt: data.removedAt,
+      removedBy: String(data.removedBy || ''),
+    };
+  });
+}
+
+function mapCategoriesSnapshot(snapshot: QuerySnapshot<DocumentData>): Category[] {
+  return snapshot.docs.map((d) => {
+    const data = d.data();
+    const slug = typeof data.slug === 'string' ? data.slug : d.id;
+    return {
+      slug,
+      name: String(data.name || slug),
+      description: String(data.description || ''),
+      tag: String(data.tag || `/${slug}/`),
+      coverImage: typeof data.coverImage === 'string' ? data.coverImage : '',
+      showOnHome: data.showOnHome !== false,
+      sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 50,
+      isBuiltIn: data.isBuiltIn === true || BASE_CATEGORY_SLUGS.has(slug),
+      createdAt: data.createdAt,
+      updatedAt: data.updatedAt,
+      createdBy: typeof data.createdBy === 'string' ? data.createdBy : undefined,
+    };
+  });
+}
+
+function mapHeroSlidesSnapshot(snapshot: QuerySnapshot<DocumentData>): HeroSlide[] {
+  return snapshot.docs.map((d) => {
+    const data = d.data();
+    const id = typeof data.id === 'string' ? data.id : d.id;
+    const videoUrl =
+      typeof data.videoUrl === 'string' && data.videoUrl.trim() ? data.videoUrl.trim() : '';
+    const imageUrl = typeof data.imageUrl === 'string' ? data.imageUrl.trim() : '';
+    const mobileImageUrl =
+      typeof data.mobileImageUrl === 'string' ? data.mobileImageUrl.trim() : '';
+    const focalPoint =
+      data.focalPoint === 'top' ||
+      data.focalPoint === 'center' ||
+      data.focalPoint === 'bottom' ||
+      data.focalPoint === 'left' ||
+      data.focalPoint === 'right'
+        ? data.focalPoint
+        : undefined;
+    const imageFit =
+      data.imageFit === 'cover' || data.imageFit === 'contain' ? data.imageFit : undefined;
+    const mediaType: 'image' | 'video' =
+      data.mediaType === 'video' && videoUrl ? 'video' : 'image';
+    return {
+      id,
+      title: String(data.title || ''),
+      description: String(data.description || ''),
+      ctaLabel: String(data.ctaLabel || 'Ver mais'),
+      ctaPath: String(data.ctaPath || '/catalogo/'),
+      mediaType,
+      imageUrl,
+      mobileImageUrl: mobileImageUrl || undefined,
+      focalPoint,
+      imageFit,
+      videoUrl,
+      visible: data.visible !== false,
+      sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 50,
+      isBuiltIn: data.isBuiltIn === true || BASE_HERO_SLIDE_IDS.has(id),
+      status: 'active',
+      createdAt: data.createdAt,
+      updatedAt: data.updatedAt,
+      createdBy: typeof data.createdBy === 'string' ? data.createdBy : undefined,
+    };
+  });
+}
+
 interface CatalogContextValue {
   products: Product[];
   categories: Category[];
@@ -68,8 +279,10 @@ interface CatalogContextValue {
   baseProductIds: Set<string>;
   removedBaseProducts: RemovedProductRecord[];
   loading: boolean;
+  catalogReady: boolean;
   syncError: string | null;
   quotaUpgradeUrl: string | null;
+  refreshCatalog: () => Promise<void>;
   user: User | null;
   emailVerified: boolean;
   authReady: boolean;
@@ -99,14 +312,29 @@ interface CatalogContextValue {
 const CatalogContext = createContext<CatalogContextValue | null>(null);
 
 export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [firestoreProducts, setFirestoreProducts] = useState<Product[]>([]);
-  const [firestoreCategories, setFirestoreCategories] = useState<Category[]>([]);
-  const [firestoreHeroSlides, setFirestoreHeroSlides] = useState<HeroSlide[]>([]);
-  const [removedRecords, setRemovedRecords] = useState<RemovedProductRecord[]>([]);
-  const [productsLoaded, setProductsLoaded] = useState(false);
-  const [removedLoaded, setRemovedLoaded] = useState(false);
-  const [categoriesLoaded, setCategoriesLoaded] = useState(false);
-  const [heroSlidesLoaded, setHeroSlidesLoaded] = useState(false);
+  const initialCacheRef = useRef<CachedCatalogSnapshot | null>(readCatalogCache());
+  const hasInitialCache = initialCacheRef.current !== null;
+
+  const [firestoreProducts, setFirestoreProducts] = useState<Product[]>(
+    () => initialCacheRef.current?.products ?? []
+  );
+  const [firestoreCategories, setFirestoreCategories] = useState<Category[]>(
+    () => initialCacheRef.current?.categories ?? []
+  );
+  const [firestoreHeroSlides, setFirestoreHeroSlides] = useState<HeroSlide[]>(
+    () => initialCacheRef.current?.heroSlides ?? []
+  );
+  const [removedRecords, setRemovedRecords] = useState<RemovedProductRecord[]>(
+    () => initialCacheRef.current?.removedRecords ?? []
+  );
+
+  const [hasValidCatalogData, setHasValidCatalogData] = useState(hasInitialCache);
+  const [productsLoaded, setProductsLoaded] = useState(hasInitialCache);
+  const [removedLoaded, setRemovedLoaded] = useState(hasInitialCache);
+  const [categoriesLoaded, setCategoriesLoaded] = useState(hasInitialCache);
+  const [heroSlidesLoaded, setHeroSlidesLoaded] = useState(hasInitialCache);
+  const [productsSucceeded, setProductsSucceeded] = useState(hasInitialCache);
+  const [removedSucceeded, setRemovedSucceeded] = useState(hasInitialCache);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [quotaUpgradeUrl, setQuotaUpgradeUrl] = useState<string | null>(null);
 
@@ -116,10 +344,43 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [hasAdminDoc, setHasAdminDoc] = useState(false);
   const [checkingAdmin, setCheckingAdmin] = useState(false);
 
+  const liveDataRef = useRef<{
+    products: Product[];
+    categories: Category[];
+    heroSlides: HeroSlide[];
+    removedRecords: RemovedProductRecord[];
+    productsOk: boolean;
+    removedOk: boolean;
+    categoriesOk: boolean;
+    heroSlidesOk: boolean;
+  }>({
+    products: initialCacheRef.current?.products ?? [],
+    categories: initialCacheRef.current?.categories ?? [],
+    heroSlides: initialCacheRef.current?.heroSlides ?? [],
+    removedRecords: initialCacheRef.current?.removedRecords ?? [],
+    productsOk: hasInitialCache,
+    removedOk: hasInitialCache,
+    categoriesOk: hasInitialCache,
+    heroSlidesOk: hasInitialCache,
+  });
+
+  const persistLiveCacheIfComplete = useCallback(() => {
+    const cur = liveDataRef.current;
+    if (cur.productsOk && cur.removedOk && cur.categoriesOk && cur.heroSlidesOk) {
+      writeCatalogCache({
+        products: cur.products,
+        categories: cur.categories,
+        heroSlides: cur.heroSlides,
+        removedRecords: cur.removedRecords,
+        savedAt: Date.now(),
+      });
+    }
+  }, []);
+
   const parseQuotaOrError = useCallback((err: unknown): string => {
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes('Quota exceeded')) {
-      if (msg.includes('Free daily read units')) {
+    if (msg.includes('Quota exceeded') || msg.includes('resource-exhausted')) {
+      if (msg.includes('Free daily read units') || msg.includes('Quota exceeded')) {
         setQuotaUpgradeUrl(
           `https://console.firebase.google.com/project/${firebaseProjectId}/firestore/databases/${firestoreDatabaseId}/data?openUpgradeDialog=true`
         );
@@ -188,7 +449,7 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       } catch (err) {
         if (active) setHasAdminDoc(false);
-        handleFirestoreError(err, OperationType.GET, adminPath);
+        logFirestoreError(err, OperationType.GET, adminPath);
       } finally {
         if (active) setCheckingAdmin(false);
       }
@@ -200,208 +461,6 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   }, [authReady, user, emailVerified]);
 
-  useEffect(() => {
-    const productsQuery = query(
-      collection(db, 'products'),
-      where('status', '==', 'active')
-    );
-
-    const unsubProducts = onSnapshot(
-      productsQuery,
-      (snapshot) => {
-        const items: Product[] = snapshot.docs.map((d) => {
-          const data = d.data();
-          const videoUrl =
-            typeof data.videoUrl === 'string' && data.videoUrl.trim()
-              ? data.videoUrl.trim()
-              : undefined;
-          const coverType =
-            data.coverType === 'video' && videoUrl ? 'video' : 'image';
-          const featuredOnHome =
-            typeof data.featuredOnHome === 'boolean' ? data.featuredOnHome : undefined;
-          const featuredOrder =
-            typeof data.featuredOrder === 'number' && Number.isFinite(data.featuredOrder)
-              ? data.featuredOrder
-              : undefined;
-          return {
-            id: typeof data.id === 'string' ? data.id : d.id,
-            name: String(data.name || ''),
-            brand: String(data.brand || ''),
-            categories: Array.isArray(data.categories) ? data.categories.map(String) : [],
-            images: Array.isArray(data.images) ? data.images.map(String) : [],
-            cover: typeof data.cover === 'string' ? data.cover : undefined,
-            videoUrl,
-            coverType,
-            featuredOnHome,
-            featuredOrder,
-            variants: Array.isArray(data.variants) ? data.variants.map(String) : [],
-            catalogSource:
-              typeof data.catalogSource === 'string' ? data.catalogSource : 'admin-dashboard',
-            status: 'active',
-            createdAt: data.createdAt,
-            updatedAt: data.updatedAt,
-            createdBy: typeof data.createdBy === 'string' ? data.createdBy : undefined,
-          };
-        });
-
-        items.sort((a, b) => {
-          const aSec =
-            a.createdAt && typeof (a.createdAt as { seconds?: number }).seconds === 'number'
-              ? (a.createdAt as { seconds: number }).seconds
-              : 0;
-          const bSec =
-            b.createdAt && typeof (b.createdAt as { seconds?: number }).seconds === 'number'
-              ? (b.createdAt as { seconds: number }).seconds
-              : 0;
-          return bSec - aSec;
-        });
-
-        setFirestoreProducts(items);
-        setProductsLoaded(true);
-        setSyncError(null);
-      },
-      (err) => {
-        setProductsLoaded(true);
-        setSyncError(parseQuotaOrError(err));
-        handleFirestoreError(err, OperationType.LIST, 'products');
-      }
-    );
-
-    const removedQuery = query(
-      collection(db, 'removedProducts'),
-      where('status', 'in', ['removed', 'purged'])
-    );
-
-    const unsubRemoved = onSnapshot(
-      removedQuery,
-      (snapshot) => {
-        const rows: RemovedProductRecord[] = snapshot.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: typeof data.id === 'string' ? data.id : d.id,
-            name: String(data.name || d.id),
-            status: data.status === 'purged' ? 'purged' : 'removed',
-            removedAt: data.removedAt,
-            removedBy: String(data.removedBy || ''),
-          };
-        });
-        setRemovedRecords(rows);
-        setRemovedLoaded(true);
-      },
-      (err) => {
-        setRemovedLoaded(true);
-        setSyncError(parseQuotaOrError(err));
-        handleFirestoreError(err, OperationType.LIST, 'removedProducts');
-      }
-    );
-
-    const categoriesQuery = query(
-      collection(db, 'categories'),
-      where('status', '==', 'active')
-    );
-
-    const unsubCategories = onSnapshot(
-      categoriesQuery,
-      (snapshot) => {
-        const rows: Category[] = snapshot.docs.map((d) => {
-          const data = d.data();
-          const slug = typeof data.slug === 'string' ? data.slug : d.id;
-          return {
-            slug,
-            name: String(data.name || slug),
-            description: String(data.description || ''),
-            tag: String(data.tag || `/${slug}/`),
-            coverImage: typeof data.coverImage === 'string' ? data.coverImage : '',
-            showOnHome: data.showOnHome !== false,
-            sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 50,
-            isBuiltIn: data.isBuiltIn === true || BASE_CATEGORY_SLUGS.has(slug),
-            createdAt: data.createdAt,
-            updatedAt: data.updatedAt,
-            createdBy: typeof data.createdBy === 'string' ? data.createdBy : undefined,
-          };
-        });
-        setFirestoreCategories(rows);
-        setCategoriesLoaded(true);
-      },
-      (err) => {
-        setCategoriesLoaded(true);
-        setSyncError(parseQuotaOrError(err));
-        handleFirestoreError(err, OperationType.LIST, 'categories');
-      }
-    );
-
-    const heroSlidesQuery = query(
-      collection(db, 'heroSlides'),
-      where('status', '==', 'active')
-    );
-
-    const unsubHeroSlides = onSnapshot(
-      heroSlidesQuery,
-      (snapshot) => {
-        const rows: HeroSlide[] = snapshot.docs.map((d) => {
-          const data = d.data();
-          const id = typeof data.id === 'string' ? data.id : d.id;
-          const videoUrl =
-            typeof data.videoUrl === 'string' && data.videoUrl.trim()
-              ? data.videoUrl.trim()
-              : '';
-          const imageUrl =
-            typeof data.imageUrl === 'string' ? data.imageUrl.trim() : '';
-          const mobileImageUrl =
-            typeof data.mobileImageUrl === 'string' ? data.mobileImageUrl.trim() : '';
-          const focalPoint =
-            data.focalPoint === 'top' ||
-            data.focalPoint === 'center' ||
-            data.focalPoint === 'bottom' ||
-            data.focalPoint === 'left' ||
-            data.focalPoint === 'right'
-              ? data.focalPoint
-              : undefined;
-          const imageFit =
-            data.imageFit === 'cover' || data.imageFit === 'contain'
-              ? data.imageFit
-              : undefined;
-          const mediaType: 'image' | 'video' =
-            data.mediaType === 'video' && videoUrl ? 'video' : 'image';
-          return {
-            id,
-            title: String(data.title || ''),
-            description: String(data.description || ''),
-            ctaLabel: String(data.ctaLabel || 'Ver mais'),
-            ctaPath: String(data.ctaPath || '/catalogo/'),
-            mediaType,
-            imageUrl,
-            mobileImageUrl: mobileImageUrl || undefined,
-            focalPoint,
-            imageFit,
-            videoUrl,
-            visible: data.visible !== false,
-            sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 50,
-            isBuiltIn: data.isBuiltIn === true || BASE_HERO_SLIDE_IDS.has(id),
-            status: 'active',
-            createdAt: data.createdAt,
-            updatedAt: data.updatedAt,
-            createdBy: typeof data.createdBy === 'string' ? data.createdBy : undefined,
-          };
-        });
-        setFirestoreHeroSlides(rows);
-        setHeroSlidesLoaded(true);
-      },
-      (err) => {
-        setHeroSlidesLoaded(true);
-        setSyncError(parseQuotaOrError(err));
-        handleFirestoreError(err, OperationType.LIST, 'heroSlides');
-      }
-    );
-
-    return () => {
-      unsubProducts();
-      unsubRemoved();
-      unsubCategories();
-      unsubHeroSlides();
-    };
-  }, [parseQuotaOrError]);
-
   const isAdmin = useMemo(() => {
     if (!user || !emailVerified) return false;
     return (
@@ -409,6 +468,255 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({ child
       hasAdminDoc
     );
   }, [user, emailVerified, hasAdminDoc]);
+
+  const fetchCatalogOnce = useCallback(async () => {
+    // Option 2: Load public catalog through Edge-cached /api/catalog first (Vercel Global CDN)
+    try {
+      const res = await fetch('/api/catalog', {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && contentType.includes('application/json')) {
+        const data = (await res.json()) as {
+          products?: Product[];
+          removedRecords?: RemovedProductRecord[];
+          categories?: Category[];
+          heroSlides?: HeroSlide[];
+        };
+        if (
+          Array.isArray(data.products) &&
+          Array.isArray(data.removedRecords) &&
+          Array.isArray(data.categories) &&
+          Array.isArray(data.heroSlides)
+        ) {
+          liveDataRef.current.products = data.products;
+          liveDataRef.current.removedRecords = data.removedRecords;
+          liveDataRef.current.categories = data.categories;
+          liveDataRef.current.heroSlides = data.heroSlides;
+          liveDataRef.current.productsOk = true;
+          liveDataRef.current.removedOk = true;
+          liveDataRef.current.categoriesOk = true;
+          liveDataRef.current.heroSlidesOk = true;
+
+          setFirestoreProducts(data.products);
+          setRemovedRecords(data.removedRecords);
+          setFirestoreCategories(data.categories);
+          setFirestoreHeroSlides(data.heroSlides);
+          setProductsSucceeded(true);
+          setRemovedSucceeded(true);
+          setHasValidCatalogData(true);
+          setProductsLoaded(true);
+          setRemovedLoaded(true);
+          setCategoriesLoaded(true);
+          setHeroSlidesLoaded(true);
+          setSyncError(null);
+          setQuotaUpgradeUrl(null);
+          persistLiveCacheIfComplete();
+          return;
+        }
+      } else if (res.status === 429 && contentType.includes('application/json')) {
+        // Server already confirmed daily quota exceeded — avoid firing 4 redundant client reads
+        setProductsLoaded(true);
+        setRemovedLoaded(true);
+        setCategoriesLoaded(true);
+        setHeroSlidesLoaded(true);
+        setQuotaUpgradeUrl(
+          `https://console.firebase.google.com/project/${firebaseProjectId}/firestore/databases/${firestoreDatabaseId}/data?openUpgradeDialog=true`
+        );
+        setSyncError(
+          'Cota diária do banco de dados excedida. A cota gratuita é redefinida no próximo dia.'
+        );
+        return;
+      }
+    } catch {
+      // Fall through to direct Firestore read if /api/catalog is unreachable
+    }
+
+    const productsQuery = query(collection(db, 'products'), where('status', '==', 'active'));
+    const removedQuery = query(
+      collection(db, 'removedProducts'),
+      where('status', 'in', ['removed', 'purged'])
+    );
+    const categoriesQuery = query(collection(db, 'categories'), where('status', '==', 'active'));
+    const heroSlidesQuery = query(collection(db, 'heroSlides'), where('status', '==', 'active'));
+
+    const [prodRes, remRes, catRes, slideRes] = await Promise.allSettled([
+      getDocs(productsQuery),
+      getDocs(removedQuery),
+      getDocs(categoriesQuery),
+      getDocs(heroSlidesQuery),
+    ]);
+
+    let firstError: unknown = null;
+
+    if (prodRes.status === 'fulfilled') {
+      const items = mapProductsSnapshot(prodRes.value);
+      liveDataRef.current.products = items;
+      liveDataRef.current.productsOk = true;
+      setFirestoreProducts(items);
+      setProductsSucceeded(true);
+    } else {
+      firstError = firstError ?? prodRes.reason;
+      logFirestoreError(prodRes.reason, OperationType.LIST, 'products');
+    }
+    setProductsLoaded(true);
+
+    if (remRes.status === 'fulfilled') {
+      const rows = mapRemovedSnapshot(remRes.value);
+      liveDataRef.current.removedRecords = rows;
+      liveDataRef.current.removedOk = true;
+      setRemovedRecords(rows);
+      setRemovedSucceeded(true);
+    } else {
+      firstError = firstError ?? remRes.reason;
+      logFirestoreError(remRes.reason, OperationType.LIST, 'removedProducts');
+    }
+    setRemovedLoaded(true);
+
+    if (catRes.status === 'fulfilled') {
+      const rows = mapCategoriesSnapshot(catRes.value);
+      liveDataRef.current.categories = rows;
+      liveDataRef.current.categoriesOk = true;
+      setFirestoreCategories(rows);
+    } else {
+      firstError = firstError ?? catRes.reason;
+      logFirestoreError(catRes.reason, OperationType.LIST, 'categories');
+    }
+    setCategoriesLoaded(true);
+
+    if (slideRes.status === 'fulfilled') {
+      const rows = mapHeroSlidesSnapshot(slideRes.value);
+      liveDataRef.current.heroSlides = rows;
+      liveDataRef.current.heroSlidesOk = true;
+      setFirestoreHeroSlides(rows);
+    } else {
+      firstError = firstError ?? slideRes.reason;
+      logFirestoreError(slideRes.reason, OperationType.LIST, 'heroSlides');
+    }
+    setHeroSlidesLoaded(true);
+
+    if (liveDataRef.current.productsOk && liveDataRef.current.removedOk) {
+      setHasValidCatalogData(true);
+    }
+
+    if (firstError) {
+      setSyncError(parseQuotaOrError(firstError));
+    } else {
+      setSyncError(null);
+      setQuotaUpgradeUrl(null);
+    }
+
+    persistLiveCacheIfComplete();
+  }, [parseQuotaOrError, persistLiveCacheIfComplete]);
+
+  const refreshCatalog = useCallback(async () => {
+    setSyncError(null);
+    await fetchCatalogOnce();
+  }, [fetchCatalogOnce]);
+
+  // Public visitors: use cached one-time getDocs (saves Firestore read units and avoids 4 live listeners).
+  // Logged-in admins: use live onSnapshot listeners for real-time dashboard sync.
+  useEffect(() => {
+    if (isAdmin) {
+      const productsQuery = query(collection(db, 'products'), where('status', '==', 'active'));
+      const removedQuery = query(
+        collection(db, 'removedProducts'),
+        where('status', 'in', ['removed', 'purged'])
+      );
+      const categoriesQuery = query(collection(db, 'categories'), where('status', '==', 'active'));
+      const heroSlidesQuery = query(collection(db, 'heroSlides'), where('status', '==', 'active'));
+
+      const unsubProducts = onSnapshot(
+        productsQuery,
+        (snapshot) => {
+          const items = mapProductsSnapshot(snapshot);
+          liveDataRef.current.products = items;
+          liveDataRef.current.productsOk = true;
+          setFirestoreProducts(items);
+          setProductsSucceeded(true);
+          setProductsLoaded(true);
+          if (liveDataRef.current.removedOk) setHasValidCatalogData(true);
+          setSyncError(null);
+          setQuotaUpgradeUrl(null);
+          persistLiveCacheIfComplete();
+        },
+        (err) => {
+          setProductsLoaded(true);
+          setSyncError(parseQuotaOrError(err));
+          logFirestoreError(err, OperationType.LIST, 'products');
+        }
+      );
+
+      const unsubRemoved = onSnapshot(
+        removedQuery,
+        (snapshot) => {
+          const rows = mapRemovedSnapshot(snapshot);
+          liveDataRef.current.removedRecords = rows;
+          liveDataRef.current.removedOk = true;
+          setRemovedRecords(rows);
+          setRemovedSucceeded(true);
+          setRemovedLoaded(true);
+          if (liveDataRef.current.productsOk) setHasValidCatalogData(true);
+          persistLiveCacheIfComplete();
+        },
+        (err) => {
+          setRemovedLoaded(true);
+          setSyncError(parseQuotaOrError(err));
+          logFirestoreError(err, OperationType.LIST, 'removedProducts');
+        }
+      );
+
+      const unsubCategories = onSnapshot(
+        categoriesQuery,
+        (snapshot) => {
+          const rows = mapCategoriesSnapshot(snapshot);
+          liveDataRef.current.categories = rows;
+          liveDataRef.current.categoriesOk = true;
+          setFirestoreCategories(rows);
+          setCategoriesLoaded(true);
+          persistLiveCacheIfComplete();
+        },
+        (err) => {
+          setCategoriesLoaded(true);
+          setSyncError(parseQuotaOrError(err));
+          logFirestoreError(err, OperationType.LIST, 'categories');
+        }
+      );
+
+      const unsubHeroSlides = onSnapshot(
+        heroSlidesQuery,
+        (snapshot) => {
+          const rows = mapHeroSlidesSnapshot(snapshot);
+          liveDataRef.current.heroSlides = rows;
+          liveDataRef.current.heroSlidesOk = true;
+          setFirestoreHeroSlides(rows);
+          setHeroSlidesLoaded(true);
+          persistLiveCacheIfComplete();
+        },
+        (err) => {
+          setHeroSlidesLoaded(true);
+          setSyncError(parseQuotaOrError(err));
+          logFirestoreError(err, OperationType.LIST, 'heroSlides');
+        }
+      );
+
+      return () => {
+        unsubProducts();
+        unsubRemoved();
+        unsubCategories();
+        unsubHeroSlides();
+      };
+    }
+
+    // Non-admin storefront visitor: skip redundant network fetch if localStorage cache is still fresh
+    const cached = readCatalogCache();
+    const isCacheFresh = cached !== null && Date.now() - cached.savedAt < PUBLIC_CACHE_TTL_MS;
+    if (!isCacheFresh) {
+      void fetchCatalogOnce();
+    }
+    return undefined;
+  }, [isAdmin, fetchCatalogOnce, parseQuotaOrError, persistLiveCacheIfComplete]);
 
   const customProductIds = useMemo(
     () => new Set(firestoreProducts.map((p) => p.id)),
@@ -434,6 +742,10 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({ child
     () => removedRecords.filter((r) => r.status === 'removed'),
     [removedRecords]
   );
+
+  const catalogReady =
+    hasValidCatalogData ||
+    (productsLoaded && removedLoaded && categoriesLoaded && heroSlidesLoaded);
 
   const categories = useMemo(() => {
     const dbBySlug = new Map(firestoreCategories.map((c) => [c.slug, c]));
@@ -481,6 +793,10 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [heroSlides]);
 
   const products = useMemo(() => {
+    // Never expose deleted/stale BASE_PRODUCTS before we have valid Firestore or cached data
+    if (!hasValidCatalogData && !(productsSucceeded && removedSucceeded)) {
+      return [];
+    }
     const dbById = new Map(firestoreProducts.map((p) => [p.id, p]));
     const newDbProducts = firestoreProducts.filter(
       (p) => !BASE_PRODUCT_IDS.has(p.id) && !removedIdsSet.has(p.id)
@@ -490,7 +806,7 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return override ? { ...base, ...override } : base;
     });
     return [...newDbProducts, ...mergedBase];
-  }, [firestoreProducts, removedIdsSet]);
+  }, [firestoreProducts, removedIdsSet, hasValidCatalogData, productsSucceeded, removedSucceeded]);
 
   const homeFeaturedProducts = useMemo(
     () => getHomeFeaturedProducts(products, HOME_FEATURED_LIMIT),
@@ -1137,9 +1453,11 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({ child
       customProductIds,
       baseProductIds: BASE_PRODUCT_IDS,
       removedBaseProducts: visibleRemovedRecords,
-      loading: !productsLoaded || !removedLoaded || !categoriesLoaded || !heroSlidesLoaded,
+      loading: !catalogReady,
+      catalogReady,
       syncError,
       quotaUpgradeUrl,
+      refreshCatalog,
       user,
       emailVerified,
       authReady,
@@ -1177,12 +1495,10 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({ child
       homeFeaturedIds,
       customProductIds,
       visibleRemovedRecords,
-      productsLoaded,
-      removedLoaded,
-      categoriesLoaded,
-      heroSlidesLoaded,
+      catalogReady,
       syncError,
       quotaUpgradeUrl,
+      refreshCatalog,
       user,
       emailVerified,
       authReady,

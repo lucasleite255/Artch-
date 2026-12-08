@@ -44,7 +44,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onSelectProduct,
   onToggleBag,
 }) => {
-  const { categories, homeCategories } = useCatalog();
+  const { categories, homeCategories, catalogReady, syncError, refreshCatalog } = useCatalog();
   const categoryTrackRef = useRef<HTMLDivElement>(null);
   const brandTrackRef = useRef<HTMLDivElement>(null);
 
@@ -142,57 +142,53 @@ export const HomePage: React.FC<HomePageProps> = ({
           }}
           className="flex overflow-x-auto snap-x snap-mandatory no-scrollbar gap-3 md:gap-4"
         >
-          {displayedCategories.map((cat) => {
-            const coverUrl = resolveCategoryCoverImage(cat, products, categories);
-            const fallbackCover = resolveCategoryCoverImage(
-              { ...cat, coverImage: '' },
-              products,
-              categories
-            );
-            return (
-              <a
-                key={cat.slug}
-                data-category-item
-                href={`/categoria/${cat.slug}/`}
-                onClick={(e) => {
-                  e.preventDefault();
-                  onNavigate(`/categoria/${cat.slug}/`);
-                }}
-                className="group relative flex-none w-[64%] sm:w-[40%] md:w-[30%] lg:w-[calc((100%-64px)/5)] aspect-[4/5] snap-start overflow-hidden bg-[#F5F6F5] border border-[#DCE2E5]/80"
-              >
-                <ResolvedImage
-                  src={coverUrl}
-                  alt={cat.name}
-                  width={480}
-                  height={600}
-                  loading="lazy"
-                  onError={(e) => {
-                    const img = e.currentTarget;
-                    if (!img) return;
-                    const step = img.dataset.fallbackStep || '0';
-                    if (step === '0' && fallbackCover && !img.src.endsWith(fallbackCover)) {
-                      img.dataset.fallbackStep = '1';
-                      img.src = fallbackCover;
-                      return;
-                    }
-                    if (step !== '2') {
-                      img.dataset.fallbackStep = '2';
-                      img.src = '/assets/categories/feminino-artche.png';
-                    }
-                  }}
-                  className="w-full h-full object-cover object-[center_20%] transition-transform duration-500 ease-out group-hover:scale-[1.035]"
-                />
+          {!catalogReady
+            ? Array.from({ length: 5 }).map((_, idx) => (
                 <div
-                  className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-[#0E2636]/80 to-transparent"
+                  key={`cat-skeleton-${idx}`}
+                  data-category-item
                   aria-hidden="true"
+                  className="relative flex-none w-[64%] sm:w-[40%] md:w-[30%] lg:w-[calc((100%-64px)/5)] aspect-[4/5] snap-start overflow-hidden bg-[#F1F4F6] border border-[#DCE2E5]/80 animate-pulse"
                 />
-                <div className="absolute bottom-5 inset-x-5 z-10 text-white flex items-center justify-between gap-2 font-serif-display text-[24px] md:text-[27px] leading-tight">
-                  <span className="truncate">{cat.name}</span>
-                  <ArrowUpRight className="w-5 h-5 shrink-0" strokeWidth={1.6} />
-                </div>
-              </a>
-            );
-          })}
+              ))
+            : displayedCategories.map((cat) => {
+                const coverUrl = resolveCategoryCoverImage(cat, products, categories);
+                const fallbackCover = resolveCategoryCoverImage(
+                  { ...cat, coverImage: '' },
+                  products,
+                  categories
+                );
+                return (
+                  <a
+                    key={cat.slug}
+                    data-category-item
+                    href={`/categoria/${cat.slug}/`}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigate(`/categoria/${cat.slug}/`);
+                    }}
+                    className="group relative flex-none w-[64%] sm:w-[40%] md:w-[30%] lg:w-[calc((100%-64px)/5)] aspect-[4/5] snap-start overflow-hidden bg-[#F5F6F5] border border-[#DCE2E5]/80"
+                  >
+                    <ResolvedImage
+                      src={coverUrl}
+                      fallbackSrcs={[fallbackCover, '/assets/categories/feminino-artche.png']}
+                      alt={cat.name}
+                      width={480}
+                      height={600}
+                      loading="lazy"
+                      className="w-full h-full object-cover object-[center_20%] transition-transform duration-500 ease-out group-hover:scale-[1.035]"
+                    />
+                    <div
+                      className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-[#0E2636]/80 to-transparent"
+                      aria-hidden="true"
+                    />
+                    <div className="absolute bottom-5 inset-x-5 z-10 text-white flex items-center justify-between gap-2 font-serif-display text-[24px] md:text-[27px] leading-tight">
+                      <span className="truncate">{cat.name}</span>
+                      <ArrowUpRight className="w-5 h-5 shrink-0" strokeWidth={1.6} />
+                    </div>
+                  </a>
+                );
+              })}
         </div>
 
         <div className="mt-5 flex items-center justify-between gap-4">
@@ -255,23 +251,61 @@ export const HomePage: React.FC<HomePageProps> = ({
           </a>
         </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-4 gap-y-7 md:gap-x-6 md:gap-y-8">
-          {featured.map((product) => (
-            <ProductCard
-              key={product.id}
-              product={product}
-              inBag={bagIds.has(product.id)}
-              onSelectProduct={onSelectProduct}
-              onToggleBag={onToggleBag}
-              onEditProduct={(id) => onNavigate(`/admin/?editar=${encodeURIComponent(id)}`)}
-            />
-          ))}
-        </div>
+        {!catalogReady ? (
+          <div
+            className="grid grid-cols-2 lg:grid-cols-4 gap-x-4 gap-y-7 md:gap-x-6 md:gap-y-8"
+            aria-busy="true"
+            aria-label="Carregando destaques"
+          >
+            {Array.from({ length: 8 }).map((_, idx) => (
+              <div key={`featured-skeleton-${idx}`} className="flex flex-col animate-pulse">
+                <div className="w-full aspect-[4/5] bg-[#F1F4F6] border border-[#DCE2E5]/70" />
+                <div className="h-3 w-1/2 bg-[#EDF1F4] mt-3" />
+                <div className="h-4 w-4/5 bg-[#E6ECF0] mt-2" />
+                <div className="h-10 w-full bg-[#EDF1F4] mt-4" />
+              </div>
+            ))}
+          </div>
+        ) : featured.length > 0 ? (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-4 gap-y-7 md:gap-x-6 md:gap-y-8">
+            {featured.map((product) => (
+              <ProductCard
+                key={product.id}
+                product={product}
+                inBag={bagIds.has(product.id)}
+                onSelectProduct={onSelectProduct}
+                onToggleBag={onToggleBag}
+                onEditProduct={(id) => onNavigate(`/admin/?editar=${encodeURIComponent(id)}`)}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="bg-[#F5F6F5] border border-[#DCE2E5] py-12 px-6 text-center">
+            <h3 className="font-serif-display text-[28px] text-[#152F40]">
+              {syncError
+                ? 'Catálogo temporariamente indisponível.'
+                : 'Nenhum destaque selecionado no momento.'}
+            </h3>
+            <p className="text-[13px] text-[#566773] mt-2 mb-6 max-w-[460px] mx-auto">
+              {syncError ||
+                'Atualize a página ou fale com nossa equipe pelo WhatsApp para ver as novidades da loja.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => void refreshCatalog()}
+              className="inline-flex items-center justify-center px-6 py-3 min-h-[46px] bg-[#152F40] text-white text-xs font-medium hover:bg-[#2E5267] transition-colors"
+            >
+              Tentar novamente
+            </button>
+          </div>
+        )}
 
         <div className="mt-9 flex flex-col items-center gap-4">
-          <p role="status" className="text-[11px] text-[#566773] tabular-nums">
-            {featured.length} destaques selecionados
-          </p>
+          {catalogReady && featured.length > 0 && (
+            <p role="status" className="text-[11px] text-[#566773] tabular-nums">
+              {featured.length} destaques selecionados
+            </p>
+          )}
           <a
             href="/catalogo/"
             onClick={(e) => {
