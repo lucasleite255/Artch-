@@ -5,7 +5,7 @@
       "destination": "/api/uploads?filename=:filename"
     },
     {
-      "source": "/((?!api/|uploads/|assets/|favicon\\.ico|robots\\.txt|sitemap\\.xml).*)",
+      "source": "/((?!api/|uploads/|assets/|favicon\\.ico|robots\\.txt|sitemap\\.xml|google86fdb06a8eada88a\\.html).*)",
       "destination": "/index.html"
     }
   ]
