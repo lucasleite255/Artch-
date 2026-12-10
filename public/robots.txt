@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /login
+Disallow: /painel
+Disallow: /dashboard
+Disallow: /api/
+
+Sitemap: https://artche.com.br/sitemap.xml
